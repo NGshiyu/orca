@@ -5,6 +5,7 @@ import type { ConnectionState } from '../../../../transport/connection/connectio
 import type { RpcClient } from '../../../../transport/rpc/rpc-client-contract'
 import type { GitHubPrRepoSlug } from '../../github-operations/github-pr-repo-slug'
 import { useHostMutation } from '../../../../query/host-mutation'
+import { useRefusalExpiry } from '../../../../query/offline-refusal'
 import { randomV4Uuid } from '../../../../platform/random-v4-uuid'
 import { triggerError, triggerSelection } from '../../../../platform/haptics/haptics'
 import { useMobileTranslation } from '../../../../i18n/use-mobile-translation'
@@ -119,6 +120,8 @@ export function useMobilePrCommentActions(input: PrCommentActionsInput) {
   const pr = draftKey(null)
   const onPr = useCallback((key: string) => JSON.stringify([pr, key]), [pr])
   const error = errors.get(pr) ?? null
+  const [refusedPr, setRefusedPr] = useState<string | null>(null)
+  useRefusalExpiry(refusedPr !== null, ready, () => setRefusedPr(null))
   const { pendingPosts, showPending } = usePendingPrPosts(pr)
 
   const setBusy = useCallback((key: string, busy: boolean) => {
@@ -147,7 +150,12 @@ export function useMobilePrCommentActions(input: PrCommentActionsInput) {
   const run = useCallback(
     async (key: string, change: PrCommentWrite): Promise<boolean> => {
       const held = onPr(key)
-      if (!ready || inFlightRef.current.has(held)) {
+      if (inFlightRef.current.has(held)) {
+        return false
+      }
+      if (!ready) {
+        triggerError()
+        setRefusedPr(pr)
         return false
       }
       inFlightRef.current.add(held)
@@ -319,9 +327,11 @@ export function useMobilePrCommentActions(input: PrCommentActionsInput) {
     ready,
     hasPendingWrites: useCallback(() => inFlightRef.current.size > 0, []),
     error:
-      typeof error === 'string' || error === null
-        ? error
-        : t('session.usePrCommentActions.actionFailed', 'Comment action failed'),
+      refusedPr !== null && refusedPr === pr
+        ? t('common.offline.nothingChanged', 'Can’t reach your computer. Nothing was changed.')
+        : typeof error === 'string' || error === null
+          ? error
+          : t('session.usePrCommentActions.actionFailed', 'Comment action failed'),
     clearError,
     isRootBusy: busyKeys.has(onPr(ROOT_KEY)),
     /** The person's own new comments and replies, oldest first. */
