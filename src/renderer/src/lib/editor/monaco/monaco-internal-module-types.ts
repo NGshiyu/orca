@@ -79,6 +79,11 @@ declare module 'monaco-editor/esm/vs/basic-languages/dockerfile/dockerfile.js' {
   export const language: languages.IMonarchLanguage
 }
 
+declare module 'monaco-editor/esm/vs/basic-languages/elixir/elixir.js' {
+  import type { languages } from 'monaco-editor'
+  export const language: languages.IMonarchLanguage
+}
+
 declare module 'monaco-editor/esm/vs/basic-languages/sql/sql.js' {
   import type { languages } from 'monaco-editor'
   export const language: languages.IMonarchLanguage

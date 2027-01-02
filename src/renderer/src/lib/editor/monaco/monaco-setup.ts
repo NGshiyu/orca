@@ -15,6 +15,7 @@ import { registerCSharpLanguage } from '@/lib/monaco-languages/register-csharp'
 import { registerCudaLanguage } from '../../monaco-languages/register-cuda'
 import { registerDockerfileLanguage } from '@/lib/monaco-languages/register-dockerfile'
 import { registerDotenvLanguage } from '../../monaco-languages/register-dotenv'
+import { registerElixirLanguage } from '@/lib/monaco-languages/register-elixir'
 import { registerGlimmerLanguages } from '../../monaco-languages/register-glimmer'
 import { registerGroovyLanguage } from '../../monaco-languages/register-groovy'
 import { registerHclLanguage } from '@/lib/monaco-languages/register-hcl'
@@ -139,6 +140,7 @@ runMonacoSetupSteps([
   ['CMake language registration', () => registerCMakeLanguage(monaco)],
   ['Batch language registration', () => registerBatchLanguage(monaco)],
   ['Dockerfile language registration', () => registerDockerfileLanguage(monaco)],
+  ['Elixir language registration', () => registerElixirLanguage(monaco)],
   ['C# language registration', () => registerCSharpLanguage(monaco)],
   ['Make language registration', () => registerMakeLanguage(monaco)],
   ['Julia language registration', () => registerJuliaLanguage(monaco)],
