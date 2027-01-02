@@ -77,6 +77,89 @@ function pinchMidpoint(scope: TerminalDocumentScope, a: Touch, b: Touch) {
   return viewportPoint(scope, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2)
 }
 
+function startDrag(scope: TerminalDocumentScope, touch: Touch) {
+  scope.touchGesture.lastX = touch.clientX
+  scope.touchGesture.lastY = touch.clientY
+  scope.touchGesture.lastTime = Date.now()
+  scope.touchGesture.velY = 0
+  scope.touchGesture.accumDelta = 0
+}
+
+function startPinch(scope: TerminalDocumentScope, touches: ArrayLike<Touch>) {
+  stopSurfaceTouchGestures(scope)
+  resetSmoothScrollOffset(scope)
+  scope.touchGesture.isPinching = true
+  scope.touchGesture.pinchDist = getDistance(touches[0], touches[1])
+  scope.touchGesture.pinchScale = scope.userScale
+  const mid = pinchMidpoint(scope, touches[0], touches[1])
+  const total = getTotalScale(scope)
+  scope.touchGesture.pinchSurfX = (mid.x - scope.panX) / total
+  scope.touchGesture.pinchSurfY = (mid.y - scope.panY) / total
+}
+
+/** Commits the pinch to a whole point size; native then resizes the PTY to the reflowed grid. */
+function finishPinch(scope: TerminalDocumentScope, touches: ArrayLike<Touch>) {
+  scope.touchGesture.isPinching = false
+  const target = pinchedTerminalTextScale(
+    scope.currentTextScale,
+    scope.currentTextScale * scope.userScale
+  )
+  const changed = target !== scope.currentTextScale
+  scope.userScale = 1
+  scope.panX = 0
+  scope.panMoved = false
+  fitPan(scope)
+  applyTextScale(scope, target)
+  updateTransform(scope)
+  notify(scope, { type: 'font-scale-changed', fontScale: target })
+  if (changed) {
+    notify(scope, { type: 'haptic', kind: 'selection' })
+  }
+  if (touches.length === 1) {
+    startDrag(scope, touches[0])
+  }
+}
+
+function startFling(scope: TerminalDocumentScope) {
+  // A finger resting after its last move has no remaining momentum to launch.
+  const rested = Date.now() - scope.touchGesture.lastTime > RELEASE_VELOCITY_MAX_AGE_MS
+  let vel = rested ? 0 : scope.touchGesture.velY
+  const FRICTION = 0.972
+  const minVelocity = () => (getCellHeight(scope) * getTotalScale(scope)) / SLOWEST_FLING_ROW_MS
+  let lastMomentumTime = performance.now()
+  function momentumStep(frameTime: number) {
+    const elapsed = Math.max(1, Math.min(50, frameTime - lastMomentumTime))
+    lastMomentumTime = frameTime
+    vel *= FRICTION ** (elapsed / 16)
+    if (Math.abs(vel) < minVelocity()) {
+      scope.touchGesture.momentumId = null
+      return
+    }
+    const delta = panDesktopRows(scope, vel * elapsed)
+    if (delta === 0) {
+      scope.touchGesture.momentumId = scheduleDocumentFrame(scope, momentumStep)
+      return
+    }
+    if (shouldRouteScrollToTerminalInput(scope)) {
+      resetSmoothScrollOffset(scope)
+      const effectiveCellH = getCellHeight(scope) * getTotalScale(scope)
+      scope.touchGesture.accumDelta += delta
+      const lines = Math.trunc(scope.touchGesture.accumDelta / effectiveCellH)
+      if (lines !== 0) {
+        scope.touchGesture.accumDelta -= lines * effectiveCellH
+        routeScrollLines(scope, lines, scope.touchGesture.lastX, scope.touchGesture.lastY)
+      }
+    } else if (!applyNormalBufferScrollDelta(scope, delta)) {
+      scope.touchGesture.momentumId = null
+      return
+    }
+    scope.touchGesture.momentumId = scheduleDocumentFrame(scope, momentumStep)
+  }
+  if (Math.abs(vel) > minVelocity()) {
+    scope.touchGesture.momentumId = scheduleDocumentFrame(scope, momentumStep)
+  }
+}
+
 export function attachSurfaceEventHandlers(
   scope: TerminalDocumentScope,
   targetSurface: TerminalGestureSurface
@@ -127,24 +210,12 @@ export function attachSurfaceEventHandlers(
       }
       const touches = touchesInRoot(scope.root, e.touches)
       if (touches.length === 2) {
-        stopSurfaceTouchGestures(scope)
-        resetSmoothScrollOffset(scope)
-        scope.touchGesture.isPinching = true
-        scope.touchGesture.pinchDist = getDistance(touches[0], touches[1])
-        scope.touchGesture.pinchScale = scope.userScale
-        const mid = pinchMidpoint(scope, touches[0], touches[1])
-        const total = getTotalScale(scope)
-        scope.touchGesture.pinchSurfX = (mid.x - scope.panX) / total
-        scope.touchGesture.pinchSurfY = (mid.y - scope.panY) / total
+        startPinch(scope, touches)
       } else if (touches.length === 1) {
         // Clear leftover sub-row remainder from earlier scrolls so micro-jitter on a fresh tap does not cancel it.
         resetSmoothScrollOffset(scope)
         scope.touchGesture.isPinching = false
-        scope.touchGesture.lastX = touches[0].clientX
-        scope.touchGesture.lastY = touches[0].clientY
-        scope.touchGesture.lastTime = Date.now()
-        scope.touchGesture.velY = 0
-        scope.touchGesture.accumDelta = 0
+        startDrag(scope, touches[0])
       }
       startTouchSwipe(scope, touches, e.timeStamp)
       scope.touchGesture.active = touches.length > 0
@@ -277,74 +348,14 @@ export function attachSurfaceEventHandlers(
 
       const touches = touchesInRoot(scope.root, e.touches)
       if (scope.touchGesture.isPinching && touches.length < 2) {
-        scope.touchGesture.isPinching = false
-        // Commit pinch to a whole point size, reset transient zoom, and let native resize the PTY to the reflowed grid.
-        const target = pinchedTerminalTextScale(
-          scope.currentTextScale,
-          scope.currentTextScale * scope.userScale
-        )
-        const changed = target !== scope.currentTextScale
-        scope.userScale = 1
-        scope.panX = 0
-        scope.panMoved = false
-        fitPan(scope)
-        applyTextScale(scope, target)
-        updateTransform(scope)
-        notify(scope, { type: 'font-scale-changed', fontScale: target })
-        if (changed) {
-          notify(scope, { type: 'haptic', kind: 'selection' })
-        }
-        if (touches.length === 1) {
-          scope.touchGesture.lastX = touches[0].clientX
-          scope.touchGesture.lastY = touches[0].clientY
-          scope.touchGesture.lastTime = Date.now()
-          scope.touchGesture.velY = 0
-          scope.touchGesture.accumDelta = 0
-        }
+        finishPinch(scope, touches)
         return
       }
 
       if (touches.length === 0) {
         scope.touchGesture.active = false
         scheduleKeyboardAvoidanceMetrics(scope)
-        // A finger resting after its last move has no remaining momentum to launch.
-        const rested = Date.now() - scope.touchGesture.lastTime > RELEASE_VELOCITY_MAX_AGE_MS
-        let vel = rested ? 0 : scope.touchGesture.velY
-        const FRICTION = 0.972
-        const minVelocity = () =>
-          (getCellHeight(scope) * getTotalScale(scope)) / SLOWEST_FLING_ROW_MS
-        let lastMomentumTime = performance.now()
-        function momentumStep(frameTime: number) {
-          const elapsed = Math.max(1, Math.min(50, frameTime - lastMomentumTime))
-          lastMomentumTime = frameTime
-          vel *= FRICTION ** (elapsed / 16)
-          if (Math.abs(vel) < minVelocity()) {
-            scope.touchGesture.momentumId = null
-            return
-          }
-          const delta = panDesktopRows(scope, vel * elapsed)
-          if (delta === 0) {
-            scope.touchGesture.momentumId = scheduleDocumentFrame(scope, momentumStep)
-            return
-          }
-          if (shouldRouteScrollToTerminalInput(scope)) {
-            resetSmoothScrollOffset(scope)
-            const effectiveCellH = getCellHeight(scope) * getTotalScale(scope)
-            scope.touchGesture.accumDelta += delta
-            const lines = Math.trunc(scope.touchGesture.accumDelta / effectiveCellH)
-            if (lines !== 0) {
-              scope.touchGesture.accumDelta -= lines * effectiveCellH
-              routeScrollLines(scope, lines, scope.touchGesture.lastX, scope.touchGesture.lastY)
-            }
-          } else if (!applyNormalBufferScrollDelta(scope, delta)) {
-            scope.touchGesture.momentumId = null
-            return
-          }
-          scope.touchGesture.momentumId = scheduleDocumentFrame(scope, momentumStep)
-        }
-        if (Math.abs(vel) > minVelocity()) {
-          scope.touchGesture.momentumId = scheduleDocumentFrame(scope, momentumStep)
-        }
+        startFling(scope)
       }
     },
     { capture: true, passive: true }
