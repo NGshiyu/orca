@@ -4,6 +4,7 @@
  */
 
 import { IParsingState, IDcsHandler, IEscapeSequenceParser, IParams, IOscHandler, IHandlerCollection, CsiHandlerType, OscFallbackHandlerType, IOscParser, EscHandlerType, IDcsParser, DcsFallbackHandlerType, IFunctionIdentifier, ExecuteFallbackHandlerType, CsiFallbackHandlerType, EscFallbackHandlerType, PrintHandlerType, PrintFallbackHandlerType, ExecuteHandlerType, IParserStackState, ParserStackType, ResumableHandlersType, IApcHandler, IApcParser, ApcFallbackHandlerType } from './Types';
+import { addHandler } from './HandlerLists';
 import { ParserState, ParserAction } from './Constants';
 import { Disposable, toDisposable } from '../Lifecycle';
 import { IDisposable } from '../Types';
@@ -393,9 +394,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
 
   public registerEscHandler(id: IFunctionIdentifier, handler: EscHandlerType): IDisposable {
     const ident = this._identifier(id, [0x30, 0x7e]);
-    this._escHandlers[ident] ??= [];
-    const handlerList = this._escHandlers[ident];
-    handlerList.push(handler);
+    const handlerList = addHandler(this._escHandlers, ident, handler);
     if (__HEADLESS_FAST_PATH__) this.hasOnlyBuiltins = false;
     return {
       dispose: () => {
@@ -430,9 +429,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
 
   public registerCsiHandler(id: IFunctionIdentifier, handler: CsiHandlerType): IDisposable {
     const ident = this._identifier(id);
-    this._csiHandlers[ident] ??= [];
-    const handlerList = this._csiHandlers[ident];
-    handlerList.push(handler);
+    const handlerList = addHandler(this._csiHandlers, ident, handler);
     if (__HEADLESS_FAST_PATH__) this.hasOnlyBuiltins = false;
     return {
       dispose: () => {

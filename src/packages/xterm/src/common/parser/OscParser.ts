@@ -4,6 +4,7 @@
  */
 
 import { IOscHandler, IHandlerCollection, OscFallbackHandlerType, IOscParser, ISubParserStackState } from './Types';
+import { addHandler } from './HandlerLists';
 import { OscState, ParserConstants } from './Constants';
 import { utf32ToString } from '../input/TextDecoder';
 import { IDisposable } from '../Types';
@@ -24,9 +25,7 @@ export class OscParser implements IOscParser {
   };
 
   public registerHandler(ident: number, handler: IOscHandler): IDisposable {
-    this._handlers[ident] ??= [];
-    const handlerList = this._handlers[ident];
-    handlerList.push(handler);
+    const handlerList = addHandler(this._handlers, ident, handler);
     return {
       dispose: () => {
         const handlerIndex = handlerList.indexOf(handler);

@@ -5,6 +5,7 @@
 
 import { IDisposable } from '../Types';
 import { IDcsHandler, IParams, IHandlerCollection, IDcsParser, DcsFallbackHandlerType, ISubParserStackState } from './Types';
+import { addHandler } from './HandlerLists';
 import { utf32ToString } from '../input/TextDecoder';
 import { Params } from './Params';
 import { ParserConstants } from './Constants';
@@ -30,9 +31,7 @@ export class DcsParser implements IDcsParser {
   }
 
   public registerHandler(ident: number, handler: IDcsHandler): IDisposable {
-    this._handlers[ident] ??= [];
-    const handlerList = this._handlers[ident];
-    handlerList.push(handler);
+    const handlerList = addHandler(this._handlers, ident, handler);
     return {
       dispose: () => {
         const handlerIndex = handlerList.indexOf(handler);
