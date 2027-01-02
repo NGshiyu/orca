@@ -225,8 +225,11 @@ export class AcpStructuredSessionAdapter implements SessionAdapter {
     })
   }
 
-  compact: NonNullable<SessionAdapter['compact']> = async (input) =>
-    compactAcpSession(this.live(input.sessionId), input, this.setOption, this.children.sessions)
+  compact: NonNullable<SessionAdapter['compact']> = async (input) => {
+    const session = this.live(input.sessionId)
+    const { sessions } = this.children
+    return compactAcpSession(session, input, this.setOption, sessions, this.writeBound(session))
+  }
 
   cancelTurn: SessionAdapter['cancelTurn'] = async (input) => {
     const session = this.live(input.sessionId)

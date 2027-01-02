@@ -12,8 +12,9 @@ import { isAgentSessionOptionRejectedError } from '../../native-chat/agent-sessi
 import { acpAgentName } from '../session/acp-structured-agent-definitions'
 import type { AcpStructuredChild } from '../session/children/acp-structured-child'
 import type { AcpStructuredSession } from '../session/acp-structured-session-contract'
-import { acpControlsSettled } from '../options/acp-session-option-write'
+import { acpControlsSettled, type AcpOptionWriteBound } from '../options/acp-session-option-write'
 import { prepareAcpMessageOptions } from './acp-message-execution-options'
+import { withAcpModelFallback } from './acp-model-command'
 import { assertAcpConfirmedModel } from './acp-model-confirmation'
 import { rejectedAcpDispatch } from './acp-dispatch-rejection'
 
@@ -21,7 +22,8 @@ export async function compactAcpSession(
   session: AcpStructuredSession,
   input: Parameters<NonNullable<StructuredAgentSessionAdapter['compact']>>[0],
   setOption: StructuredAgentSessionAdapter['setOption'],
-  sessions: ReadonlyMap<string, AcpStructuredChild>
+  sessions: ReadonlyMap<string, AcpStructuredChild>,
+  bound: AcpOptionWriteBound
 ): Promise<AgentSessionCommandAdmission> {
   await acpControlsSettled(session)
   const isCurrent = () =>
@@ -52,28 +54,32 @@ export async function compactAcpSession(
     }
   }
   try {
-    if (!session.spec.dialect.requiresModelWrite) {
-      return await session.turns.compact(input.command, guardCompact)
-    }
+    // The agent compacts on the model it has; a pick made since the last message isn't there yet.
     const modelOnly = input.executionOptions?.model
       ? { model: input.executionOptions.model }
       : undefined
-    const prepared = await prepareAcpMessageOptions(
-      session,
-      modelOnly,
-      (key, value) => setOption({ sessionId: input.sessionId, fence: input.fence, key, value }),
-      isCurrent
-    )
-    if (!prepared.applied || !isCurrent()) {
-      return rejectedAcpDispatch(session)
-    }
-    await acpControlsSettled(session)
-    if (!isCurrent()) {
-      return rejectedAcpDispatch(session)
-    }
-    return await session.turns.compact(input.command, () => {
-      guardCompact()
-      assertAcpConfirmedModel(session, prepared.confirmedModel)
+    return await withAcpModelFallback(session, bound, async (fallback) => {
+      const prepared = await prepareAcpMessageOptions(
+        session,
+        modelOnly,
+        (key, value) => setOption({ sessionId: input.sessionId, fence: input.fence, key, value }),
+        isCurrent,
+        undefined,
+        fallback.command
+      )
+      if (!prepared.applied || !isCurrent()) {
+        return rejectedAcpDispatch(session)
+      }
+      await acpControlsSettled(session)
+      if (!isCurrent()) {
+        return rejectedAcpDispatch(session)
+      }
+      // A Stop during the hidden model command withdraws the compaction, as it does a message.
+      const admit = fallback.admitting(() => {
+        guardCompact()
+        assertAcpConfirmedModel(session, prepared.confirmedModel)
+      })
+      return session.turns.compact(input.command, admit)
     })
   } catch (error) {
     if (error instanceof StructuredAgentSessionInputNotAdmitted && error.outcome) {
