@@ -73,7 +73,7 @@ export function MobileBotAddConnector(props: {
   composio: {
     curated: readonly { slug: string; name: string; line: string }[]
     /** Apps the bot is signed in to. */
-    active: readonly string[]
+    active: readonly { slug: string; name: string }[]
     /** The host has a key, so Composio's whole catalog can be searched. */
     catalog: { client: RpcClient | null; botId: string } | null
     onPick: (app: { slug: string; name: string }) => void
@@ -148,9 +148,13 @@ export function MobileBotAddConnector(props: {
   const mcpApps = BOT_APP_CATEGORIES.flatMap((category) =>
     BOT_MCP_APPS.filter((app) => app.category === category)
   )
+  const { composio } = props
+  const added = (slug: string) => composio.active.some((app) => app.slug === slug)
+  const curated = new Map(composio.curated.map((app) => [app.slug, app]))
   const mineCount =
     listed.filter((option) => option.added).length +
-    mcpApps.filter((app) => props.apps.added.has(app.id)).length
+    mcpApps.filter((app) => props.apps.added.has(app.id)).length +
+    composio.active.length
   // On <bot> lapses once nothing is on it.
   const filter = picked === 'mine' && mineCount === 0 ? null : picked
   const shown = listed.filter(
@@ -164,8 +168,6 @@ export function MobileBotAddConnector(props: {
         (filter === 'mine' ? props.apps.added.has(app.id) : app.category === filter)) &&
       matchesSearch(`${app.name} ${botMcpAppLine(app, t)}`)
   )
-  const { composio } = props
-  const added = (slug: string) => composio.active.includes(slug)
   // An app listed above is offered there, not again under Composio, as the desktop does.
   const direct = new Set(mcpApps.flatMap((app) => app.composio ?? []))
   // Browsing or searching with a key reads Composio's whole catalog, as the desktop's does.
@@ -176,18 +178,22 @@ export function MobileBotAddConnector(props: {
     composio.catalog?.botId ?? '',
     fromCatalog ? query.trim() : null
   )
-  const curated = new Map(composio.curated.map((app) => [app.slug, app]))
   const apps: readonly { slug: string; name: string }[] = fromCatalog
     ? catalog.apps
-    : composio.curated.filter(
-        (app) =>
-          // Unless signed in already: that sign-in is the bot's, listed as Added.
-          (!direct.has(app.slug) || added(app.slug)) &&
-          (filter === null || (filter === 'mine' && added(app.slug))) &&
-          matchesSearch(`${app.name} ${composioCuratedAppLine(app, t)}`)
+    : (filter === 'mine' ? composio.active : filter === null ? composio.curated : []).filter(
+        (app) => {
+          const own = curated.get(app.slug)
+          return (
+            // Unless signed in already: that sign-in is the bot's, listed as Added.
+            (!direct.has(app.slug) || added(app.slug)) &&
+            matchesSearch(own ? `${app.name} ${composioCuratedAppLine(own, t)}` : app.name)
+          )
+        }
       )
   const appsShown =
-    fromCatalog || browsing || searchWords.length > 0 ? apps : apps.slice(0, COMPOSIO_SHOWN)
+    fromCatalog || browsing || filter === 'mine' || searchWords.length > 0
+      ? apps
+      : apps.slice(0, COMPOSIO_SHOWN)
   const categories = BOT_APP_CATEGORIES.filter(
     (category) =>
       listed.some((option) => CATEGORY[option.id] === category) ||
