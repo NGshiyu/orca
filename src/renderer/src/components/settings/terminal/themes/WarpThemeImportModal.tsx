@@ -1,5 +1,8 @@
 import { FileUp, FolderOpen, Loader2 } from 'lucide-react'
-import type { WarpThemeImportPreviewTheme } from '#shared/terminal-themes/terminal-custom-themes'
+import type {
+  WarpThemeImportPreviewTheme,
+  WarpThemeImportSkippedFile
+} from '#shared/terminal-themes/terminal-custom-themes'
 import { Button } from '../../../ui/button'
 import {
   Dialog,
@@ -56,6 +59,143 @@ function ThemeSwatches({ theme }: { theme: WarpThemeImportPreviewTheme }): React
         />
       ))}
     </span>
+  )
+}
+
+function WarpThemeRow({
+  theme,
+  selected,
+  onToggle
+}: {
+  theme: WarpThemeImportPreviewTheme
+  selected: boolean
+  onToggle: (id: string) => void
+}): React.JSX.Element {
+  const t = useTranslate()
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={() => onToggle(theme.id)}
+      className={cn(
+        'flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors',
+        selected ? 'bg-accent text-accent-foreground' : 'hover:bg-accent'
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          'flex size-4 shrink-0 items-center justify-center rounded-sm border text-[10px] leading-none',
+          selected
+            ? 'border-accent-foreground bg-accent-foreground text-accent'
+            : 'border-border bg-background'
+        )}
+      >
+        {selected ? '✓' : null}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-medium">{theme.name}</span>
+          {theme.mode !== 'unknown' ? (
+            <SettingsBadge tone="muted">{theme.mode}</SettingsBadge>
+          ) : null}
+        </div>
+        {theme.unsupportedFeatures?.length ? (
+          <p className="truncate text-xs text-muted-foreground">
+            {theme.unsupportedFeatures.join(', ')}
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {t('auto.components.settings.WarpThemeImportModal.colors_only', 'Colors only')}
+          </p>
+        )}
+      </div>
+      <ThemeSwatches theme={theme} />
+    </button>
+  )
+}
+
+function NoThemesFound({
+  error,
+  mode,
+  desktopOnly
+}: Pick<WarpThemeImportModalProps, 'mode' | 'desktopOnly'> & {
+  error?: string
+}): React.JSX.Element {
+  const t = useTranslate()
+  return (
+    <div className="space-y-2 text-xs text-muted-foreground">
+      <p>
+        {error ??
+          (mode === 'yaml'
+            ? t(
+                'auto.components.settings.WarpThemeImportModal.yaml_no_themes_found',
+                'No themes found in the selected files.'
+              )
+            : t(
+                'auto.components.settings.WarpThemeImportModal.no_themes_found',
+                'No custom Warp themes found.'
+              ))}
+      </p>
+      {!error && mode !== 'yaml' ? (
+        <p>
+          {t(
+            'auto.components.settings.WarpThemeImportModal.builtin_themes_hint',
+            "Warp's preloaded themes are part of the Warp app and can't be read from disk. Orca already includes most of them, like Dracula, Gruvbox, Solarized, and Tokyo Night."
+          )}
+        </p>
+      ) : null}
+      {!error && mode !== 'yaml' ? (
+        <p>
+          {t(
+            'auto.components.settings.WarpThemeImportModal.custom_theme_yaml_hint',
+            "Custom and community themes need to exist as YAML files in a Warp themes folder before auto-import can find them. If you cloned Warp's public themes repo, use Choose Folder to import that checkout."
+          )}
+        </p>
+      ) : null}
+      {!desktopOnly ? (
+        <p>
+          {t(
+            'auto.components.settings.WarpThemeImportModal.choose_manually',
+            'Choose a theme YAML file or folder to import manually.'
+          )}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function SkippedThemeFiles({
+  visible,
+  hiddenCount
+}: {
+  visible: readonly WarpThemeImportSkippedFile[]
+  hiddenCount: number
+}): React.JSX.Element {
+  const t = useTranslate()
+  return (
+    <div className="rounded-lg border border-border/50 p-3">
+      <p className="mb-2 text-xs font-medium">
+        {t('auto.components.settings.WarpThemeImportModal.skipped_files', 'Skipped files')}
+      </p>
+      <ul className="scrollbar-sleek max-h-24 space-y-1 overflow-auto text-xs text-muted-foreground">
+        {visible.map((file) => (
+          <li key={`${file.label}:${file.reason}`} className="flex gap-2">
+            <span className="shrink-0 font-medium text-foreground/80">{file.label}</span>
+            <span>{file.reason}</span>
+          </li>
+        ))}
+        {hiddenCount > 0 ? (
+          <li>
+            {t(
+              'auto.components.settings.WarpThemeImportModal.more_skipped_files',
+              '{{value0}} more skipped files.',
+              { value0: hiddenCount }
+            )}
+          </li>
+        ) : null}
+      </ul>
+    </div>
   )
 }
 
@@ -175,122 +315,24 @@ export function WarpThemeImportModal({
               <div className="rounded-lg border border-border/50">
                 <ScrollArea className="h-72">
                   <div className="space-y-1 p-2">
-                    {themes.map((theme) => {
-                      const selected = selectedThemeIds.has(theme.id)
-                      return (
-                        <button
-                          type="button"
-                          key={theme.id}
-                          aria-pressed={selected}
-                          onClick={() => handleToggleTheme(theme.id)}
-                          className={cn(
-                            'flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors',
-                            selected ? 'bg-accent text-accent-foreground' : 'hover:bg-accent'
-                          )}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              'flex size-4 shrink-0 items-center justify-center rounded-sm border text-[10px] leading-none',
-                              selected
-                                ? 'border-accent-foreground bg-accent-foreground text-accent'
-                                : 'border-border bg-background'
-                            )}
-                          >
-                            {selected ? '✓' : null}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span className="truncate text-sm font-medium">{theme.name}</span>
-                              {theme.mode !== 'unknown' ? (
-                                <SettingsBadge tone="muted">{theme.mode}</SettingsBadge>
-                              ) : null}
-                            </div>
-                            {theme.unsupportedFeatures?.length ? (
-                              <p className="truncate text-xs text-muted-foreground">
-                                {theme.unsupportedFeatures.join(', ')}
-                              </p>
-                            ) : (
-                              <p className="text-xs text-muted-foreground">
-                                {t(
-                                  'auto.components.settings.WarpThemeImportModal.colors_only',
-                                  'Colors only'
-                                )}
-                              </p>
-                            )}
-                          </div>
-                          <ThemeSwatches theme={theme} />
-                        </button>
-                      )
-                    })}
+                    {themes.map((theme) => (
+                      <WarpThemeRow
+                        key={theme.id}
+                        theme={theme}
+                        selected={selectedThemeIds.has(theme.id)}
+                        onToggle={handleToggleTheme}
+                      />
+                    ))}
                   </div>
                 </ScrollArea>
               </div>
             </div>
           ) : (
-            <div className="space-y-2 text-xs text-muted-foreground">
-              <p>
-                {preview.error ??
-                  (mode === 'yaml'
-                    ? t(
-                        'auto.components.settings.WarpThemeImportModal.yaml_no_themes_found',
-                        'No themes found in the selected files.'
-                      )
-                    : t(
-                        'auto.components.settings.WarpThemeImportModal.no_themes_found',
-                        'No custom Warp themes found.'
-                      ))}
-              </p>
-              {!preview.error && mode !== 'yaml' ? (
-                <p>
-                  {t(
-                    'auto.components.settings.WarpThemeImportModal.builtin_themes_hint',
-                    "Warp's preloaded themes are part of the Warp app and can't be read from disk. Orca already includes most of them, like Dracula, Gruvbox, Solarized, and Tokyo Night."
-                  )}
-                </p>
-              ) : null}
-              {!preview.error && mode !== 'yaml' ? (
-                <p>
-                  {t(
-                    'auto.components.settings.WarpThemeImportModal.custom_theme_yaml_hint',
-                    "Custom and community themes need to exist as YAML files in a Warp themes folder before auto-import can find them. If you cloned Warp's public themes repo, use Choose Folder to import that checkout."
-                  )}
-                </p>
-              ) : null}
-              {!desktopOnly ? (
-                <p>
-                  {t(
-                    'auto.components.settings.WarpThemeImportModal.choose_manually',
-                    'Choose a theme YAML file or folder to import manually.'
-                  )}
-                </p>
-              ) : null}
-            </div>
+            <NoThemesFound error={preview.error} mode={mode} desktopOnly={desktopOnly} />
           )}
 
           {!loading && preview && skippedCount > 0 ? (
-            <div className="rounded-lg border border-border/50 p-3">
-              <p className="mb-2 text-xs font-medium">
-                {t('auto.components.settings.WarpThemeImportModal.skipped_files', 'Skipped files')}
-              </p>
-              <ul className="scrollbar-sleek max-h-24 space-y-1 overflow-auto text-xs text-muted-foreground">
-                {skippedListed.visible.map((file) => (
-                  <li key={`${file.label}:${file.reason}`} className="flex gap-2">
-                    <span className="shrink-0 font-medium text-foreground/80">{file.label}</span>
-                    <span>{file.reason}</span>
-                  </li>
-                ))}
-                {skippedListed.hiddenCount > 0 ? (
-                  <li>
-                    {t(
-                      'auto.components.settings.WarpThemeImportModal.more_skipped_files',
-                      '{{value0}} more skipped files.',
-                      { value0: skippedListed.hiddenCount }
-                    )}
-                  </li>
-                ) : null}
-              </ul>
-            </div>
+            <SkippedThemeFiles {...skippedListed} />
           ) : null}
 
           {applyError ? <p className="text-xs text-destructive">{applyError}</p> : null}
