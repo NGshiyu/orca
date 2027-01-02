@@ -39,6 +39,78 @@ import type { RpcClient } from '../../transport/rpc/rpc-client-contract'
 import { resolveBotLink } from '#shared/bots/links/bot-link-resolution'
 import { chatPaneKey } from '#shared/agent-session/view/chat-pane-address'
 
+type NotFoundNotice =
+  | { kind: 'unavailable'; line: string }
+  | { kind: 'update-needed'; names: (string | undefined)[]; pairedHostId: string | undefined }
+
+/** What to say when no computer has the chat, from each computer's own answer about its bot. */
+function notFoundNotice({
+  t,
+  botId,
+  asked,
+  computers,
+  isOffline,
+  nameOf
+}: {
+  t: ReturnType<typeof useMobileTranslation>
+  botId: string
+  asked: BotLinkComputerAnswer[]
+  computers: BotLinkHostAnswers['computers']
+  isOffline: (computer: BotLinkComputerAnswer) => boolean
+  nameOf: (computer: BotLinkComputerAnswer) => string | undefined
+}): NotFoundNotice {
+  const listed = withoutRelayedTwins(asked, botId)
+  const unreadable = listed.find((computer) => computer.answer.kind === 'unreadable')
+  if (unreadable) {
+    return { kind: 'unavailable', line: botLinkOpenFailureLine(t, nameOf(unreadable)) }
+  }
+  const unresolved = resolveBotLink(
+    botId,
+    listed.map((computer) => ({
+      hostId: computer.key,
+      answer: isOffline(computer) ? { kind: 'unreachable' as const } : computer.answer
+    }))
+  )
+  if (unresolved.kind === 'pick') {
+    const names = unresolved.matches.flatMap(({ hostId }) => {
+      const computer = computers.get(hostId)
+      return (computer && nameOf(computer)) ?? []
+    })
+    const allNamed = names.length === unresolved.matches.length
+    return {
+      kind: 'unavailable',
+      line: botLinkAmbiguousLine(t, allNamed ? names : [], getUiIntlLocale())
+    }
+  }
+  if (unresolved.kind === 'update-needed' || unresolved.kind === 'unreachable') {
+    // Every matching host counts toward the notice, named or not.
+    const names = unresolved.hostIds.map((id) => {
+      const computer = computers.get(id)
+      return computer && nameOf(computer)
+    })
+    const only = unresolved.hostIds.length === 1 ? computers.get(unresolved.hostIds[0]) : undefined
+    if (unresolved.kind === 'update-needed') {
+      return {
+        kind: 'update-needed',
+        names,
+        pairedHostId: only && botLinkUpdateHostId(only, false)
+      }
+    }
+    return {
+      kind: 'unavailable',
+      line:
+        only && isOffline(only)
+          ? botLinkOfflineLine(t, names[0])
+          : botLinkUnreachableNoticeLine(t, names, getUiIntlLocale())
+    }
+  }
+  const known = unresolved.kind === 'open' ? computers.get(unresolved.match.hostId) : undefined
+  return {
+    kind: 'unavailable',
+    line: known ? botLinkOpenFailureLine(t, nameOf(known)) : botLinkMissingLine(t)
+  }
+}
+
 export function BotSessionLinkResolver({
   link,
   target,
@@ -97,6 +169,15 @@ export function BotSessionLinkResolver({
     const attempt = new AbortController()
     activeAttempt.current = attempt
     const stopWatching = abortWhenNotPending(link, attempt)
+    const isOffline = (computer: BotLinkComputerAnswer) =>
+      readClients(computer.pairedHostId)?.getState() !== 'connected'
+    const notOpenedLine = (
+      computer: BotLinkComputerAnswer,
+      failure?: Parameters<typeof botLinkOpenFailureLine>[2]
+    ) =>
+      isOffline(computer)
+        ? botLinkOfflineLine(t, nameOf(computer))
+        : botLinkOpenFailureLine(t, nameOf(computer), failure)
     void (async () => {
       let openingOn: BotLinkComputerAnswer | undefined
       let handedOff = false
@@ -167,11 +248,7 @@ export function BotSessionLinkResolver({
         if (home) {
           openingOn = home.computer
           if (!home.current()) {
-            unavailable(
-              readClients(home.computer.pairedHostId)?.getState() !== 'connected'
-                ? botLinkOfflineLine(t, nameOf(home.computer))
-                : botLinkOpenFailureLine(t, nameOf(home.computer))
-            )
+            unavailable(notOpenedLine(home.computer))
             return
           }
           const opened = await readWhileBotLinkConnected(
@@ -249,75 +326,27 @@ export function BotSessionLinkResolver({
             )
           } else {
             unavailable(
-              readClients(computer.pairedHostId)?.getState() !== 'connected'
-                ? botLinkOfflineLine(t, nameOf(computer))
-                : botLinkOpenFailureLine(
-                    t,
-                    nameOf(computer),
-                    opened.kind === 'failed' ? opened.failure : undefined
-                  )
+              notOpenedLine(computer, opened.kind === 'failed' ? opened.failure : undefined)
             )
           }
         } else {
-          const listed = withoutRelayedTwins(asked, target.botId)
-          const unreadable = listed.find((computer) => computer.answer.kind === 'unreadable')
-          if (unreadable) {
-            unavailable(botLinkOpenFailureLine(t, nameOf(unreadable)))
-            return
-          }
-          const unresolved = resolveBotLink(
-            target.botId,
-            listed.map((computer) => ({
-              hostId: computer.key,
-              answer:
-                readClients(computer.pairedHostId)?.getState() !== 'connected'
-                  ? { kind: 'unreachable' as const }
-                  : computer.answer
-            }))
-          )
-          if (unresolved.kind === 'pick') {
-            const names = unresolved.matches.flatMap(({ hostId }) => {
-              const computer = computers.get(hostId)
-              return (computer && nameOf(computer)) ?? []
-            })
-            unavailable(
-              botLinkAmbiguousLine(
-                t,
-                names.length === unresolved.matches.length ? names : [],
-                getUiIntlLocale()
-              )
-            )
-          } else if (unresolved.kind === 'update-needed' || unresolved.kind === 'unreachable') {
-            // Every matching host counts toward the notice, named or not.
-            const names = unresolved.hostIds.map((id) => {
-              const computer = computers.get(id)
-              return computer && nameOf(computer)
-            })
-            const only =
-              unresolved.hostIds.length === 1 ? computers.get(unresolved.hostIds[0]) : undefined
-            if (unresolved.kind === 'update-needed') {
-              updateNeeded(names, only && botLinkUpdateHostId(only, false))
-            } else {
-              unavailable(
-                only && readClients(only.pairedHostId)?.getState() !== 'connected'
-                  ? botLinkOfflineLine(t, names[0])
-                  : botLinkUnreachableNoticeLine(t, names, getUiIntlLocale())
-              )
-            }
+          const notice = notFoundNotice({
+            t,
+            botId: target.botId,
+            asked,
+            computers,
+            isOffline,
+            nameOf: (computer) => nameOf(computer)
+          })
+          if (notice.kind === 'update-needed') {
+            updateNeeded(notice.names, notice.pairedHostId)
           } else {
-            const known =
-              unresolved.kind === 'open' ? computers.get(unresolved.match.hostId) : undefined
-            unavailable(known ? botLinkOpenFailureLine(t, nameOf(known)) : botLinkMissingLine(t))
+            unavailable(notice.line)
           }
         }
       } catch {
         if (live && !attempt.signal.aborted) {
-          const name = openingOn && nameOf(openingOn)
-          unavailable(
-            openingOn && readClients(openingOn.pairedHostId)?.getState() !== 'connected'
-              ? botLinkOfflineLine(t, name)
-              : botLinkOpenFailureLine(t, name)
-          )
+          unavailable(openingOn ? notOpenedLine(openingOn) : botLinkOpenFailureLine(t, undefined))
         }
       } finally {
         if (live && !attempt.signal.aborted && !handedOff) {
