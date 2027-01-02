@@ -4,8 +4,7 @@ import { MonarchTokenizer } from 'monaco-editor/esm/vs/editor/standalone/common/
 import { expect, it } from 'vitest'
 import { registerBatchLanguage } from './register-batch'
 
-// The parser must skip a whole comment: words, quotes and brackets in it are not code.
-it('reads rem, @rem and :: lines of a Batch file as comments', async () => {
+async function readBatch(lines: string[]): Promise<string[]> {
   let factory: Monaco.languages.TokensProviderFactory | undefined
   registerBatchLanguage({
     languages: {
@@ -20,7 +19,18 @@ it('reads rem, @rem and :: lines of a Batch file as comments', async () => {
     getValue: () => 20_000,
     onDidChangeConfiguration: () => ({ dispose() {} })
   })
-  const batch = [
+  let state = tokenizer.getInitialState()
+  return lines.map((line) => {
+    const { tokens, endState } = tokenizer.tokenize(line, true, state)
+    state = endState
+    const kinds = tokens.flatMap(({ type }) => type.replace('.bat', '') || [])
+    return `${line.trim()} => ${kinds.join(' ')}`
+  })
+}
+
+// The parser must skip a whole comment: words, quotes and brackets in it are not code.
+it('reads rem, @rem and :: lines of a Batch file as comments', async () => {
+  const read = await readBatch([
     'rem Set the path if it is not defined',
     '@REM Execute Gradle',
     '@rem',
@@ -29,14 +39,7 @@ it('reads rem, @rem and :: lines of a Batch file as comments', async () => {
     ':end',
     '@remove %1',
     'set remote=1'
-  ]
-  let state = tokenizer.getInitialState()
-  const read = batch.map((line) => {
-    const { tokens, endState } = tokenizer.tokenize(line, true, state)
-    state = endState
-    const kinds = tokens.flatMap(({ type }) => type.replace('.bat', '') || [])
-    return `${line.trim()} => ${kinds.join(' ')}`
-  })
+  ])
   expect(read).toEqual([
     'rem Set the path if it is not defined => comment',
     '@REM Execute Gradle => comment',
@@ -46,5 +49,27 @@ it('reads rem, @rem and :: lines of a Batch file as comments', async () => {
     ':end => metatag',
     '@remove %1 => number',
     'set remote=1 => keyword.set delimiter number'
+  ])
+})
+
+// A string left open would hide the code and comments below it.
+it('ends a Batch string at its quote or at the end of the line', async () => {
+  const read = await readBatch([
+    'set "BIN=C:\\demo\\bin\\"',
+    'if exist "%BIN%\\" echo "found"',
+    ':: a comment',
+    'echo "open %BIN%',
+    'pause',
+    'call "\\%~nx0" "\\%1_%PORT%"',
+    'powershell "echo \\"hi\\" there"'
+  ])
+  expect(read).toEqual([
+    'set "BIN=C:\\demo\\bin\\" => keyword.set string',
+    'if exist "%BIN%\\" echo "found" => keyword.if keyword.exist string variable string keyword.echo string',
+    ':: a comment => comment',
+    'echo "open %BIN% => keyword.echo string variable',
+    'pause => keyword.pause',
+    'call "\\%~nx0" "\\%1_%PORT%" => keyword.call string string variable string',
+    'powershell "echo \\"hi\\" there" => string'
   ])
 })
