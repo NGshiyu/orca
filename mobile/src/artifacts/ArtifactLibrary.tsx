@@ -51,6 +51,49 @@ function artifactDayBoundaries(now: number) {
   return { today, weekStart }
 }
 
+/** The artifacts of every page read so far, each once, newest first. */
+function listArtifacts(pages: ReturnType<typeof useArtifactLibrary>['pages']): MobileArtifact[] {
+  const bySlug = new Map<string, MobileArtifact>()
+  for (const page of pages ?? []) {
+    if (page.status !== 'ok') {
+      continue
+    }
+    for (const item of page.value.artifacts) {
+      if (!bySlug.has(item.artifact.slug)) {
+        bySlug.set(item.artifact.slug, item)
+      }
+    }
+  }
+  return [...bySlug.values()].sort((a, b) => b.updated - a.updated)
+}
+
+type ArtifactSection = { key: string; title: string; data: MobileArtifact[] }
+
+function matchArtifacts(items: MobileArtifact[], needle: string): MobileArtifact[] {
+  const words = toSearchWords(foldArtifactSearchText(needle))
+  return items.filter((item) =>
+    words.every((word) => includesComposedSearchText(item.searchText, word))
+  )
+}
+
+function artifactsByAge(
+  items: MobileArtifact[],
+  today: number,
+  weekStart: number,
+  t: ReturnType<typeof useMobileTranslation>
+): ArtifactSection[] {
+  const sections: ArtifactSection[] = [
+    { key: 'today', title: t('artifacts.today', 'Today'), data: [] },
+    { key: 'week', title: t('artifacts.week', 'Previous 7 days'), data: [] },
+    { key: 'older', title: t('artifacts.older', 'Older'), data: [] }
+  ]
+  for (const item of items) {
+    const section = item.updated >= today ? 0 : item.updated >= weekStart ? 1 : 2
+    sections[section].data.push(item)
+  }
+  return sections.filter((section) => section.data.length > 0)
+}
+
 /** What a computer has published; its frame is a screen in the app and a sheet on the page. */
 export function ArtifactLibrary({
   host,
@@ -64,7 +107,7 @@ export function ArtifactLibrary({
   const now = useNow(60_000)
   const { contentMaxWidth } = useResponsiveLayout()
   const [search, setSearch] = useState('')
-  const list = useRef<SectionList<MobileArtifact, (typeof groups)[number]>>(null)
+  const list = useRef<SectionList<MobileArtifact, ArtifactSection>>(null)
   const { query, pages, connected, refresh } = useArtifactLibrary(host.id)
   const { open, opensHere } = useOpenArtifact()
   const openedAt = useRef(0)
@@ -77,42 +120,17 @@ export function ArtifactLibrary({
   }
   const { fetchNextPage } = query
   const unavailable = pages?.find((page) => page.status !== 'ok')?.status
-  const items = useMemo(() => {
-    const bySlug = new Map<string, MobileArtifact>()
-    for (const page of pages ?? []) {
-      if (page.status !== 'ok') {
-        continue
-      }
-      for (const item of page.value.artifacts) {
-        if (!bySlug.has(item.artifact.slug)) {
-          bySlug.set(item.artifact.slug, item)
-        }
-      }
-    }
-    return [...bySlug.values()].sort((a, b) => b.updated - a.updated)
-  }, [pages])
+  const items = useMemo(() => listArtifacts(pages), [pages])
   const needle = search.trim()
   const { today, weekStart } = artifactDayBoundaries(now)
   const groups = useMemo(() => {
     if (needle) {
-      const words = toSearchWords(foldArtifactSearchText(needle))
-      const matches = items.filter((item) =>
-        words.every((word) => includesComposedSearchText(item.searchText, word))
-      )
+      const matches = matchArtifacts(items, needle)
       return matches.length
         ? [{ key: 'results', title: t('artifacts.results', 'Search results'), data: matches }]
         : []
     }
-    const sections: { key: string; title: string; data: MobileArtifact[] }[] = [
-      { key: 'today', title: t('artifacts.today', 'Today'), data: [] },
-      { key: 'week', title: t('artifacts.week', 'Previous 7 days'), data: [] },
-      { key: 'older', title: t('artifacts.older', 'Older'), data: [] }
-    ]
-    for (const item of items) {
-      const section = item.updated >= today ? 0 : item.updated >= weekStart ? 1 : 2
-      sections[section].data.push(item)
-    }
-    return sections.filter((section) => section.data.length > 0)
+    return artifactsByAge(items, today, weekStart, t)
   }, [items, needle, t, today, weekStart])
   const retry = t('artifacts.retry', 'Try again')
   // What was already read stays up through a lost connection.
