@@ -5,6 +5,7 @@ import {
   renameFileWithWindowsRetry,
   renameFileWithWindowsRetryAsync
 } from '#shared/file-write/windows-retry-file-operations'
+import { contentDigest } from './content-digest'
 import {
   durableWriteTempPath,
   removeStaleDurableWriteTempFiles
@@ -23,7 +24,8 @@ type AtomicSnapshotWriterOptions = {
 export class AtomicSnapshotWriter {
   private writeGeneration = 0
   private lastCommittedGeneration = 0
-  private lastCommittedContent: string | null = null
+  /** Kept only with `skipUnchanged`. */
+  private lastCommittedDigest: string | null = null
   private closed = false
   private pendingWrite: Promise<void> | null = null
   private queued: { serialize: () => string; generation: number } | null = null
@@ -63,13 +65,13 @@ export class AtomicSnapshotWriter {
           })
           throw error
         }
-        // The rename may have finished before its callback updated lastCommittedContent.
-        this.lastCommittedContent = null
+        // The rename may have finished before its callback updated lastCommittedDigest.
+        this.lastCommittedDigest = null
       }
       this.inFlightAsyncTmpFile = null
     }
-    const { tmpFile, json } = this.preparePayload(file, serialize)
-    if (this.isUnchanged(json)) {
+    const { tmpFile, json, digest } = this.preparePayload(file, serialize)
+    if (this.isUnchanged(digest)) {
       // Fence older async renames even when the newest bytes are already on disk.
       this.lastCommittedGeneration = Math.max(this.lastCommittedGeneration, generation)
       return
@@ -87,7 +89,7 @@ export class AtomicSnapshotWriter {
       throw error
     }
     this.lastCommittedGeneration = Math.max(this.lastCommittedGeneration, generation)
-    this.lastCommittedContent = json
+    this.lastCommittedDigest = digest
   }
 
   waitForPendingWrite(): Promise<void> {
@@ -95,7 +97,7 @@ export class AtomicSnapshotWriter {
   }
 
   primeCommittedContent(content: string | null): void {
-    this.lastCommittedContent = content
+    this.lastCommittedDigest = content === null ? null : this.digestOf(content)
   }
 
   /** Prevent async publication and drop queued work; synchronous quit writes remain allowed. */
@@ -104,8 +106,12 @@ export class AtomicSnapshotWriter {
     this.queued = null
   }
 
-  private isUnchanged(json: string): boolean {
-    return this.options.skipUnchanged === true && json === this.lastCommittedContent
+  private digestOf(json: string): string | null {
+    return this.options.skipUnchanged === true ? contentDigest(json) : null
+  }
+
+  private isUnchanged(digest: string | null): boolean {
+    return digest !== null && digest === this.lastCommittedDigest
   }
 
   private preparePayload(
@@ -114,11 +120,10 @@ export class AtomicSnapshotWriter {
   ): {
     tmpFile: string
     json: string
+    digest: string | null
   } {
-    return {
-      tmpFile: durableWriteTempPath(finalPath),
-      json: serialize()
-    }
+    const json = serialize()
+    return { tmpFile: durableWriteTempPath(finalPath), json, digest: this.digestOf(json) }
   }
 
   private prepareDirectorySync(dir: string): void {
@@ -171,8 +176,8 @@ export class AtomicSnapshotWriter {
     if (this.closed || this.lastCommittedGeneration >= generation) {
       return
     }
-    const { tmpFile, json } = this.preparePayload(file, serialize)
-    if (this.isUnchanged(json)) {
+    const { tmpFile, json, digest } = this.preparePayload(file, serialize)
+    if (this.isUnchanged(digest)) {
       return
     }
     let renamed = false
@@ -191,7 +196,7 @@ export class AtomicSnapshotWriter {
         )
         if (renamed && generation > this.lastCommittedGeneration) {
           this.lastCommittedGeneration = generation
-          this.lastCommittedContent = json
+          this.lastCommittedDigest = digest
         }
       } catch (err) {
         if (

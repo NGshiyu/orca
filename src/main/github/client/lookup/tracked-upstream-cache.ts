@@ -77,6 +77,38 @@ export function publishTrackedUpstreamSnapshot(
     publishedSeq: ++trackedUpstreamSnapshotPublishSeq
   })
   pruneTrackedUpstreamSnapshotCache(Date.now(), store.cache)
+  scheduleExpiredSnapshotPrune()
+}
+
+let expiredSnapshotTimer: ReturnType<typeof setTimeout> | undefined
+
+/** An expired snapshot is never served, and one from a repository with many branches holds megabytes. */
+function scheduleExpiredSnapshotPrune(): void {
+  if (expiredSnapshotTimer !== undefined) {
+    return
+  }
+  const stores = [trackedUpstreamSnapshotStore, reviewBranchSourceSnapshotStore]
+  let earliest = Number.POSITIVE_INFINITY
+  for (const { cache } of stores) {
+    for (const { expiresAt } of cache.values()) {
+      earliest = Math.min(earliest, expiresAt)
+    }
+  }
+  if (earliest === Number.POSITIVE_INFINITY) {
+    return
+  }
+  expiredSnapshotTimer = setTimeout(
+    () => {
+      expiredSnapshotTimer = undefined
+      for (const { cache } of stores) {
+        pruneTrackedUpstreamSnapshotCache(Date.now(), cache)
+      }
+      scheduleExpiredSnapshotPrune()
+    },
+    // Capped: a clock moved far back would overflow setTimeout and fire it in a loop.
+    Math.min(SIGNED_TTL_MS, Math.max(1_000, earliest - Date.now()))
+  )
+  expiredSnapshotTimer.unref?.()
 }
 
 /** Drop only the entry the caller judged stale; another probe may have replaced it meanwhile. */

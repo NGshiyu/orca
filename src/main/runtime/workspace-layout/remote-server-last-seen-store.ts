@@ -3,6 +3,7 @@
 // WorkspaceLayoutProjection, strips server-local/transient pane state while retaining live terminalHandle
 // for offline reattach, never written back to the server, and updates incrementally per workspace.
 
+import { contentDigest } from '../../persistence/content-digest'
 import type { PublishedWorkspaceLayout } from '#shared/workspace-layout/published-layout/workspace-layout-published'
 import { PerServerJsonFile } from './per-server-json-file'
 import {
@@ -90,7 +91,7 @@ export class RemoteServerLastSeenStore {
       for (const envId of environmentIds) {
         const fingerprints = new Map<string, string>()
         for (const [wsKey, layout] of Object.entries(this.entries.get(envId)!.workspaces)) {
-          fingerprints.set(wsKey, JSON.stringify(layout))
+          fingerprints.set(wsKey, contentDigest(JSON.stringify(layout)))
         }
         this.workspaceFingerprints.set(envId, fingerprints)
       }
@@ -149,7 +150,7 @@ export class RemoteServerLastSeenStore {
         continue
       }
       const stripped = stripLivePaneBindings(rawLayout)
-      const fp = JSON.stringify(stripped)
+      const fp = contentDigest(JSON.stringify(stripped))
       if (fingerprints.get(wsKey) !== fp) {
         fingerprints.set(wsKey, fp)
         entry.workspaces[wsKey] = stripped
@@ -195,7 +196,7 @@ export class RemoteServerLastSeenStore {
         continue
       }
       const stripped = stripLivePaneBindings(layout)
-      const fp = JSON.stringify(stripped)
+      const fp = contentDigest(JSON.stringify(stripped))
       if (fingerprints.get(key) !== fp) {
         fingerprints.set(key, fp)
         entry.workspaces[key] = stripped
