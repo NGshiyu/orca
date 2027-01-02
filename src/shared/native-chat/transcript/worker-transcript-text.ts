@@ -33,7 +33,8 @@ export function formatWorkerTranscriptMessage(message: NativeChatMessage): strin
       return `[tool result${block.isError ? ' error' : ''}] ${block.output}`
     }
     if (block.type === 'image-ref') {
-      return block.url && !isInlineDataUrl(block.url) ? `[image] ${block.url}` : `[image omitted]`
+      const source = block.path ?? block.url
+      return source && !isInlineDataUrl(source) ? `[image] ${source}` : `[image omitted]`
     }
     if (
       block.type === 'background-task' ||
