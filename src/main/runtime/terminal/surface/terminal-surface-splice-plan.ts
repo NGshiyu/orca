@@ -71,6 +71,36 @@ export function addedMatchingPty(
   )
 }
 
+type SpliceInsertionItem = {
+  key: string
+  partitionIndex: number
+  insertSlot: number
+  orderIndex: number
+  newShare: WorkspaceSurfaces
+}
+
+type SpliceMoveItem = SpliceInsertionItem & {
+  slot: number
+  oldShare: WorkspaceSurfaces
+}
+
+function groupInsertionsBySlot(
+  ownedAdditions: readonly SpliceInsertionItem[],
+  ownedMoves: readonly SpliceMoveItem[]
+): Map<number, { key: string; newShare: WorkspaceSurfaces }[]> {
+  const combined: SpliceInsertionItem[] = [...ownedAdditions, ...ownedMoves]
+  if (ownedMoves.length > 0 && combined.length > 1) {
+    combined.sort((a, b) => a.partitionIndex - b.partitionIndex || a.orderIndex - b.orderIndex)
+  }
+  const bySlot = new Map<number, { key: string; newShare: WorkspaceSurfaces }[]>()
+  for (const { insertSlot, key, newShare } of combined) {
+    const list = bySlot.get(insertSlot) ?? []
+    list.push({ key, newShare })
+    bySlot.set(insertSlot, list)
+  }
+  return bySlot
+}
+
 export function buildNextAssembledShares(args: {
   current: AssembledSurfaces
   assembledFrom: readonly WorkspaceSurfaces[]
@@ -78,7 +108,8 @@ export function buildNextAssembledShares(args: {
   spillIndexByKey: Map<string, number>
   replaced: readonly { slot: number; oldShare: WorkspaceSurfaces; newShare: WorkspaceSurfaces }[]
   ownedDeletions: readonly { slot: number; oldShare: WorkspaceSurfaces }[]
-  ownedAdditions?: readonly { key: string; insertSlot: number; newShare: WorkspaceSurfaces }[]
+  ownedAdditions?: readonly SpliceInsertionItem[]
+  ownedMoves?: readonly SpliceMoveItem[]
 }): {
   current: AssembledSurfaces
   assembledFrom: readonly WorkspaceSurfaces[]
@@ -92,9 +123,10 @@ export function buildNextAssembledShares(args: {
     spillIndexByKey,
     replaced,
     ownedDeletions,
-    ownedAdditions = []
+    ownedAdditions = [],
+    ownedMoves = []
   } = args
-  if (ownedDeletions.length === 0 && ownedAdditions.length === 0) {
+  if (ownedDeletions.length === 0 && ownedAdditions.length === 0 && ownedMoves.length === 0) {
     if (replaced.length === 0) {
       return { current, assembledFrom, shareIndexByKey, spillIndexByKey }
     }
@@ -141,17 +173,12 @@ export function buildNextAssembledShares(args: {
     })
     return { current: nextCurrent, assembledFrom: nextShares, shareIndexByKey, spillIndexByKey }
   }
-  const deletedSlots = new Set(ownedDeletions.map((deletion) => deletion.slot))
+  const deletedSlots = new Set([
+    ...ownedDeletions.map((deletion) => deletion.slot),
+    ...ownedMoves.map((move) => move.slot)
+  ])
   const replacedBySlot = new Map(replaced.map((item) => [item.slot, item.newShare]))
-  const additionsBySlot = new Map<number, { key: string; newShare: WorkspaceSurfaces }[]>()
-  for (const addition of ownedAdditions) {
-    const list = additionsBySlot.get(addition.insertSlot)
-    if (list) {
-      list.push({ key: addition.key, newShare: addition.newShare })
-    } else {
-      additionsBySlot.set(addition.insertSlot, [{ key: addition.key, newShare: addition.newShare }])
-    }
-  }
+  const additionsBySlot = groupInsertionsBySlot(ownedAdditions, ownedMoves)
   const nextShares: WorkspaceSurfaces[] = []
   const nextShareIndexByKey = new Map<string, number>()
   const ownedSize = shareIndexByKey.size
@@ -188,9 +215,9 @@ export function buildNextAssembledShares(args: {
     nextSpillIndexByKey.set(spillKey, oldSlot + shift)
   }
   let nextCurrent: AssembledSurfaces
-  if (replaced.length === 0 && ownedAdditions.length === 0) {
+  if (replaced.length === 0 && ownedAdditions.length === 0 && ownedMoves.length === 0) {
     nextCurrent = removeWorkspaceSurfaces(current, assembledFrom, nextShares, ownedDeletions)
-  } else if (replaced.length === 0 && ownedDeletions.length === 0) {
+  } else if (replaced.length === 0 && ownedDeletions.length === 0 && ownedMoves.length === 0) {
     nextCurrent = insertWorkspaceSurfaces(
       current,
       nextShares,
@@ -206,7 +233,7 @@ export function buildNextAssembledShares(args: {
       removedTabs.push(...oldShare.tabs)
       removedLeaves.push(...oldShare.leaves)
     }
-    for (const { oldShare, newShare } of replaced) {
+    for (const { oldShare, newShare } of [...replaced, ...ownedMoves]) {
       removedTabs.push(...oldShare.tabs)
       addedTabs.push(...newShare.tabs)
       removedLeaves.push(...oldShare.leaves)
@@ -216,12 +243,16 @@ export function buildNextAssembledShares(args: {
       addedTabs.push(...newShare.tabs)
       addedLeaves.push(...newShare.leaves)
     }
+    const orderChanged = ownedMoves.some(
+      ({ newShare }) => newShare.tabs.length > 0 || newShare.leaves.length > 0
+    )
     recordSurfaceDelta(current, nextCurrent, {
       removedTabs,
       addedTabs,
       removedLeaves,
       addedLeaves,
-      changedWorktreeId: null
+      changedWorktreeId: null,
+      ...(orderChanged ? { orderChanged: true } : {})
     })
   }
   return {

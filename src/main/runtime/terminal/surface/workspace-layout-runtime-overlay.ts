@@ -56,6 +56,7 @@ export type PartitionOverlay = {
   materializeLoaded(previous?: {
     loaded: LoadedWorkspaceLayoutRead
     changedKeys: readonly string[] | null
+    moved?: boolean
   }): LoadedWorkspaceLayoutRead
 }
 
@@ -73,12 +74,12 @@ function emptyOverlay(baseLoad: PartitionLoad): PartitionOverlay {
         previous &&
         previous.loaded !== base &&
         previous.changedKeys !== null &&
-        partialReloadKeysBetween(previous.loaded, base) === null
+        partialReloadKeysBetween(previous.loaded, base, { allowMoved: true }) === null
       ) {
         recordPartialReloadDelta(base, {
           previous: previous.loaded,
           keys: previous.changedKeys,
-          moved: false
+          moved: previous.moved === true
         })
       }
       return base
@@ -240,12 +241,12 @@ export function createPartitionOverlay(
           previous &&
           previous.loaded !== base &&
           previous.changedKeys !== null &&
-          partialReloadKeysBetween(previous.loaded, base) === null
+          partialReloadKeysBetween(previous.loaded, base, { allowMoved: true }) === null
         ) {
           recordPartialReloadDelta(base, {
             previous: previous.loaded,
             keys: previous.changedKeys,
-            moved: false
+            moved: previous.moved === true
           })
         }
         return (materialized = base)
@@ -259,7 +260,7 @@ export function createPartitionOverlay(
         recordPartialReloadDelta(overlaid, {
           previous: previous.loaded,
           keys: previous.changedKeys,
-          moved: false
+          moved: previous.moved === true
         })
       }
       return (materialized = overlaid)

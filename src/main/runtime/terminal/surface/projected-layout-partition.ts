@@ -73,6 +73,7 @@ function publishProjectedLayout(
 export type PreviousOverlayDelta = {
   loaded: LoadedWorkspaceLayoutRead
   changedKeys: readonly string[] | null
+  moved?: boolean
 }
 
 export class ProjectedPartition {

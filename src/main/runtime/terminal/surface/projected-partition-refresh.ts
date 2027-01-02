@@ -129,17 +129,17 @@ export function refreshProjectedPartition(args: {
     )
     const prevLoaded = cached.cachedLoaded()
     const carriedDelta = !prevLoaded ? cached.previousDeltaOf() : undefined
-    const previousDelta: PreviousOverlayDelta | undefined =
-      !baseDelta.moved && !loneEmptyChanged
-        ? prevLoaded
-          ? { loaded: prevLoaded, changedKeys: dirtyList }
-          : carriedDelta && carriedDelta.changedKeys !== null
-            ? {
-                loaded: carriedDelta.loaded,
-                changedKeys: [...new Set([...carriedDelta.changedKeys, ...dirtyList])]
-              }
-            : undefined
-        : undefined
+    const previousDelta: PreviousOverlayDelta | undefined = !loneEmptyChanged
+      ? prevLoaded
+        ? { loaded: prevLoaded, changedKeys: dirtyList, moved: baseDelta.moved }
+        : carriedDelta && carriedDelta.changedKeys !== null
+          ? {
+              loaded: carriedDelta.loaded,
+              changedKeys: [...new Set([...carriedDelta.changedKeys, ...dirtyList])],
+              moved: carriedDelta.moved === true || baseDelta.moved
+            }
+          : undefined
+      : undefined
     next = cached.updated({
       session,
       baseLoad: base.load,

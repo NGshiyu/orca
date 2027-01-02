@@ -258,7 +258,9 @@ export function collectSurfaceDeltaKeys(surfaceDelta: MainSurfacesDelta): {
     removedTabIds,
     upsertTabs: surfaceDelta.addedTabs,
     removedLeafKeys,
-    tabsOrderChanged: surfaceDelta.addedTabs.length > 0 && !sameTabOrder,
-    leavesOrderChanged: surfaceDelta.addedLeaves.length > 0 && !sameLeafOrder
+    tabsOrderChanged:
+      surfaceDelta.orderChanged === true || (surfaceDelta.addedTabs.length > 0 && !sameTabOrder),
+    leavesOrderChanged:
+      surfaceDelta.orderChanged === true || (surfaceDelta.addedLeaves.length > 0 && !sameLeafOrder)
   }
 }

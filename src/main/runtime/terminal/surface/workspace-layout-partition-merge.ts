@@ -26,30 +26,40 @@ export function recordPartialReloadDelta(
   partitionReadLineage.record(delta.previous, loaded, { keys: delta.keys, moved: delta.moved })
 }
 
+/** Collect keys partially reloaded between `previous` and `current`, and whether any step reordered keys. */
+export function partialReloadDeltaBetween(
+  previous: LoadedWorkspaceLayoutRead,
+  current: LoadedWorkspaceLayoutRead
+): { keys: Set<string>; moved: boolean } | null {
+  if (previous === current) {
+    return { keys: new Set(), moved: false }
+  }
+  const entries = partitionReadLineage.between(previous, current)
+  if (!entries) {
+    return null
+  }
+  const keys = new Set<string>()
+  let moved = false
+  for (const entry of entries) {
+    moved ||= entry.moved
+    for (const key of entry.keys) {
+      keys.add(key)
+    }
+  }
+  return { keys, moved }
+}
+
 /** Collect keys partially reloaded between `previous` and `current`; null on move (unless `allowMoved`), fork, whole reload, or cap overflow. */
 export function partialReloadKeysBetween(
   previous: LoadedWorkspaceLayoutRead,
   current: LoadedWorkspaceLayoutRead,
   options?: { allowMoved?: boolean }
 ): Set<string> | null {
-  if (previous === current) {
-    return new Set()
-  }
-  const entries = partitionReadLineage.between(previous, current)
-  if (!entries) {
+  const delta = partialReloadDeltaBetween(previous, current)
+  if (!delta || (delta.moved && options?.allowMoved !== true)) {
     return null
   }
-  const allowMoved = options?.allowMoved === true
-  const keys = new Set<string>()
-  for (const entry of entries) {
-    if (entry.moved && !allowMoved) {
-      return null
-    }
-    for (const key of entry.keys) {
-      keys.add(key)
-    }
-  }
-  return keys
+  return delta.keys
 }
 
 export function partialReloadDeltaLogSize(loaded: LoadedWorkspaceLayoutRead): number {

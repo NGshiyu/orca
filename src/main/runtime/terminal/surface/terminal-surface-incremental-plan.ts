@@ -24,12 +24,19 @@ export type OwnedChangeItem = RuntimeProjectedUpdate & {
   oldShare: WorkspaceSurfaces
 }
 
+export type OwnedMoveItem = OwnedChangeItem & {
+  insertSlot: number
+  orderIndex: number
+}
+
 export type PendingAdditionItem = {
   key: string
   partitionIndex: number
   hostId: WorkspaceSessionPartitionId
   partition: LoadedWorkspaceLayoutRead
   workspace: WorkspaceLayout
+  insertSlot?: number
+  orderIndex?: number
 }
 
 type PlannedReplacedShare = {
@@ -44,6 +51,11 @@ type PlannedOwnedAddition = {
   partitionIndex: number
   workspace: WorkspaceLayout
   insertSlot: number
+  orderIndex: number
+  newShare: WorkspaceSurfaces
+}
+
+type PlannedOwnedMove = OwnedMoveItem & {
   newShare: WorkspaceSurfaces
 }
 
@@ -99,6 +111,7 @@ export function mergeRouteChangedPartitions(args: {
           partitionIndex: i,
           hostId,
           isRuntime: false,
+          moved: false,
           prev,
           partition,
           keys: new Set<string>()
@@ -161,18 +174,57 @@ function claimTabs(
   return true
 }
 
-/** Project updated and tail-appended owned workspace shares, validating spill and tab-owner invariants. */
+function projectExistingShare(
+  item: OwnedChangeItem,
+  requireClaimWhenUnchanged: boolean,
+  titles: boolean,
+  workspaceSurfaces: WorkspaceSurfaceCache,
+  state: IncrementalSurfaceState,
+  newTabOwners: Map<string, string>
+): WorkspaceSurfaces | null {
+  const newShare = workspaceSurfaces.updateOne(
+    item.hostId,
+    item.partition,
+    item.key,
+    item.workspace,
+    titles
+  )
+  if (newShare !== item.oldShare) {
+    if (
+      removedMatchingHeldTabOrPty(
+        item.oldShare,
+        newShare,
+        state.spillCandidateTabIds,
+        state.spillCandidatePtyIds
+      ) ||
+      addedMatchingPty(item.oldShare, newShare, state.spillHeldPtyIds)
+    ) {
+      return null
+    }
+  } else if (!requireClaimWhenUnchanged) {
+    return newShare
+  }
+  if (!claimTabs(newShare, item.key, item.key, state.tabOwnerByTabId, newTabOwners)) {
+    workspaceSurfaces.clear()
+    return null
+  }
+  return newShare
+}
+
+/** Project updated, moved, and inserted owned workspace shares, validating spill and tab-owner invariants. */
 export function computeOwnedReplacementsAndAdditions(args: {
   ownedChanges: readonly OwnedChangeItem[]
+  ownedMoves?: readonly OwnedMoveItem[]
   pendingAdditions: PendingAdditionItem[]
   titles: boolean
   workspaceSurfaces: WorkspaceSurfaceCache
   state: IncrementalSurfaceState
 }): {
   replaced: PlannedReplacedShare[]
+  ownedMoves: PlannedOwnedMove[]
   ownedAdditions: PlannedOwnedAddition[]
 } | null {
-  const { ownedChanges, pendingAdditions, titles, workspaceSurfaces, state } = args
+  const { ownedChanges, ownedMoves = [], pendingAdditions, titles, workspaceSurfaces, state } = args
   const {
     tabOwnerByTabId,
     ownedCountByPartition,
@@ -183,40 +235,40 @@ export function computeOwnedReplacementsAndAdditions(args: {
   const replaced: PlannedReplacedShare[] = []
   const newTabOwners = new Map<string, string>()
   for (const change of ownedChanges) {
-    const newShare = workspaceSurfaces.updateOne(
-      change.hostId,
-      change.partition,
-      change.key,
-      change.workspace,
-      titles
+    const newShare = projectExistingShare(
+      change,
+      false,
+      titles,
+      workspaceSurfaces,
+      state,
+      newTabOwners
     )
-    if (newShare !== change.oldShare) {
-      if (
-        removedMatchingHeldTabOrPty(
-          change.oldShare,
-          newShare,
-          spillCandidateTabIds,
-          spillCandidatePtyIds
-        ) ||
-        addedMatchingPty(change.oldShare, newShare, spillHeldPtyIds)
-      ) {
-        return null
-      }
-      if (!claimTabs(newShare, change.key, change.key, tabOwnerByTabId, newTabOwners)) {
-        workspaceSurfaces.clear()
-        return null
-      }
-      replaced.push({
-        key: change.key,
-        slot: change.slot,
-        oldShare: change.oldShare,
-        newShare
-      })
+    if (!newShare) {
+      return null
     }
+    if (newShare !== change.oldShare) {
+      replaced.push({ key: change.key, slot: change.slot, oldShare: change.oldShare, newShare })
+    }
+  }
+  const plannedMoves: PlannedOwnedMove[] = []
+  for (const move of ownedMoves) {
+    const newShare = projectExistingShare(
+      move,
+      true,
+      titles,
+      workspaceSurfaces,
+      state,
+      newTabOwners
+    )
+    if (!newShare) {
+      return null
+    }
+    plannedMoves.push({ ...move, newShare })
   }
   orderAsInLayouts(pendingAdditions)
   const ownedAdditions: PlannedOwnedAddition[] = []
-  for (const addition of pendingAdditions) {
+  for (let i = 0; i < pendingAdditions.length; i++) {
+    const addition = pendingAdditions[i]!
     const newShare = workspaceSurfaces.updateOne(
       addition.hostId,
       addition.partition,
@@ -238,20 +290,29 @@ export function computeOwnedReplacementsAndAdditions(args: {
       key: addition.key,
       partitionIndex: addition.partitionIndex,
       workspace: addition.workspace,
-      insertSlot: partitionEndSlot(ownedCountByPartition, addition.partitionIndex),
+      insertSlot:
+        addition.insertSlot ?? partitionEndSlot(ownedCountByPartition, addition.partitionIndex),
+      orderIndex: addition.orderIndex ?? i,
       newShare
     })
   }
-  return { replaced, ownedAdditions }
+  return { replaced, ownedMoves: plannedMoves, ownedAdditions }
 }
 
 export function recordProjectedUpdates(args: {
   ownedChanges: readonly OwnedChangeItem[]
+  ownedMoves?: readonly RuntimeProjectedUpdate[]
   runtimeProjectedUpdates: readonly RuntimeProjectedUpdate[]
   projectedWorkspaces: Map<string, ProjectedWorkspaceEntry>
   changedWorktreeIds: string[]
 }): void {
-  const { ownedChanges, runtimeProjectedUpdates, projectedWorkspaces, changedWorktreeIds } = args
+  const {
+    ownedChanges,
+    ownedMoves = [],
+    runtimeProjectedUpdates,
+    projectedWorkspaces,
+    changedWorktreeIds
+  } = args
   const record = (u: RuntimeProjectedUpdate): void => {
     projectedWorkspaces.set(u.workspace.worktreeId, {
       key: u.key,
@@ -259,7 +320,7 @@ export function recordProjectedUpdates(args: {
       partitionIndex: u.partitionIndex
     })
   }
-  for (const u of ownedChanges) {
+  for (const u of [...ownedChanges, ...ownedMoves]) {
     changedWorktreeIds.push(u.workspace.worktreeId)
     if (projectedWorkspaces.get(u.workspace.worktreeId)?.key === u.key) {
       record(u)

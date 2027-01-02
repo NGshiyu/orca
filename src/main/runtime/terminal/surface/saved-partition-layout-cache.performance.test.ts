@@ -15,11 +15,14 @@ import {
   getDefaultWorkspaceSession
 } from '#shared/orca-profiles/constants'
 import type { Repo } from '#shared/repository/repo-types'
+import { LAYOUT_CACHE_ORACLE_ENV } from '#shared/workspace-layout/layout-cache-oracle-diff'
 import { createLayoutFallbackWindowTracker } from '#shared/workspace-layout/layout-fallback-counters'
 import type * as LoadModule from '#shared/workspace-layout/persistence/workspace-layout-load'
 import type * as ReportModule from '#shared/workspace-layout/persistence/workspace-layout-load-report'
+import { noteSlicedSessionPatch } from '#shared/workspace-layout/persistence/workspace-layout-session-patch-lineage'
 import { invalidateCachedSessionRefs } from '#shared/workspace-layout/persistence/workspace-layout-session-refs-cache'
 import type { Tab } from '#shared/workspace-layout/tab-groups/tab-types'
+import type { LayoutCommand } from '#shared/workspace-layout/workspace-layout-command-types'
 import type { WorkspaceSessionState } from '#shared/workspace-session/workspace-session-state-types'
 import type { StateWriteListener } from '../../../persistence/loading-store/profile-writing/write-scheduling'
 import type {
@@ -36,7 +39,12 @@ import {
 } from '../../workspaces/session-hosts/twin-repo-session-host'
 import { createChatTabLayoutQueue } from '../../session-tabs/chat/agent-session-tab-layout-queue'
 import type { ChatTabChange } from '../../session-tabs/chat/agent-session-tab-layout'
+import {
+  composedGraphDeltaOf,
+  IncrementalMainSurfaceComposer
+} from './incremental-main-surface-composer'
 import { TerminalSurfaceIndex } from './terminal-surface-index'
+import { surfaceDeltaBetween } from './terminal-surface-splice'
 import { WorkspaceLayoutStream } from './workspace-layout-stream'
 
 const counts = vi.hoisted(() => ({
@@ -144,6 +152,85 @@ function fleetWithChats(): WorkspaceSessionState {
         customLabel: null,
         color: null,
         sortOrder: 1,
+        createdAt: 2
+      })
+    }
+    session.unifiedTabs![worktreeId] = unified
+    session.tabGroups![worktreeId] = [
+      { id: groupId, worktreeId, activeTabId: tabOrder[0]!, tabOrder }
+    ]
+    session.activeGroupIdByWorktree![worktreeId] = groupId
+    session.activeTabIdByWorktree![worktreeId] = tabOrder[0]!
+  }
+  return session
+}
+
+function mixedTerminalAndChatFleet(
+  terminalCount: number,
+  chatOnlyCount: number
+): WorkspaceSessionState {
+  const session: WorkspaceSessionState = {
+    ...getDefaultWorkspaceSession(),
+    unifiedTabs: {},
+    tabGroups: {},
+    tabGroupLayouts: {},
+    activeGroupIdByWorktree: {},
+    activeTabIdByWorktree: {}
+  }
+  for (let n = 0; n < terminalCount + chatOnlyCount; n++) {
+    const worktreeId = key(n)
+    const groupId = `g${n}`
+    const unified: Tab[] = []
+    const tabOrder: string[] = []
+    if (n < terminalCount) {
+      const termId = `t${n}`
+      session.tabsByWorktree[worktreeId] = [
+        {
+          id: termId,
+          ptyId: `pty-${n}`,
+          worktreeId,
+          title: `Terminal ${n}`,
+          customTitle: null,
+          color: null,
+          sortOrder: 0,
+          createdAt: 1
+        }
+      ]
+      session.terminalLayoutsByTabId[termId] = {
+        root: { type: 'leaf', leafId: leafId(n) },
+        activeLeafId: leafId(n),
+        expandedLeafId: null,
+        ptyIdsByLeafId: { [leafId(n)]: `pty-${n}` }
+      }
+      tabOrder.push(termId)
+      unified.push({
+        id: termId,
+        entityId: termId,
+        groupId,
+        worktreeId,
+        contentType: 'terminal',
+        label: `Terminal ${n}`,
+        customLabel: null,
+        color: null,
+        sortOrder: 0,
+        createdAt: 1
+      })
+    }
+    if (n < 8 || n >= terminalCount) {
+      const sessionId = `chat-${n}`
+      const chatTabId = `agent-session:${sessionId}`
+      tabOrder.push(chatTabId)
+      unified.push({
+        id: chatTabId,
+        entityId: sessionId,
+        groupId,
+        worktreeId,
+        contentType: 'agent-session',
+        agentSessionAgent: 'codex',
+        label: `Codex ${n}`,
+        customLabel: null,
+        color: null,
+        sortOrder: unified.length,
         createdAt: 2
       })
     }
@@ -511,5 +598,182 @@ describe('saved-partition-layout-cache startup scaling', () => {
       )
     ).toBe(REMOTE_HOST)
     expect(idReads).toBe(TWIN_WORKTREES * 2)
+  })
+
+  // Perf contract: interior terminal workspace additions and chat-to-terminal promotions move
+  // partition key order (tabsByWorktree precedes unifiedTabs), yet TerminalSurfaceIndex and
+  // IncrementalMainSurfaceComposer must stay incremental with zero fallback rebuilds.
+  it('keeps surface index incremental across moved partition order', () => {
+    vi.stubEnv(LAYOUT_CACHE_ORACLE_ENV, '1')
+    let session = mixedTerminalAndChatFleet(16, 16)
+
+    const sessionListeners = new Set<WorkspaceSessionWriteListener>()
+    const operationListeners = new Set<WorkspaceSessionOperationListener>()
+    const generations = new Map<string, number>([[leafId(0), 2]])
+    const store = {
+      getWorkspaceSession: () => session,
+      getWorkspaceSessionHostIds: (): ExecutionHostId[] => [LOCAL_EXECUTION_HOST_ID],
+      getAllWorkspaceSessionPartitionIds: (): ExecutionHostId[] => [LOCAL_EXECUTION_HOST_ID],
+      getPtyBindingGeneration: (_hostId: ExecutionHostId, id: string) => generations.get(id),
+      getPtyBindingGenerations: () => generations,
+      getPtyBindingGenerationVersion: () => 1,
+      getHeldLayouts: () => undefined,
+      onWorkspaceSessionWritten: (listener: WorkspaceSessionWriteListener) => {
+        sessionListeners.add(listener)
+        return () => {
+          sessionListeners.delete(listener)
+        }
+      },
+      onWorkspaceSessionOperationEnded: (listener: WorkspaceSessionOperationListener) => {
+        operationListeners.add(listener)
+        return () => {
+          operationListeners.delete(listener)
+        }
+      },
+      onStateWritten: () => () => {}
+    }
+    const stream = new WorkspaceLayoutStream({
+      store: () => store,
+      homeHostId: () => LOCAL_EXECUTION_HOST_ID,
+      liveTitle: () => null,
+      paneStartFact: () => null
+    })
+    const sub = stream.subscribe(() => {})
+    const index = new TerminalSurfaceIndex({
+      reads: () => stream,
+      hostIds: () => [LOCAL_EXECUTION_HOST_ID],
+      homeHostId: () => LOCAL_EXECUTION_HOST_ID,
+      savedSession: () => session,
+      cacheOwner: () => store,
+      onStateWritten: store.onStateWritten,
+      generatedTitlesEnabled: () => false,
+      onChanged: () => {}
+    })
+    const composer = new IncrementalMainSurfaceComposer()
+    const emptyGraph = { tabs: [], leaves: [] }
+    const notify = (workspaces: Iterable<string>) => {
+      const written = new Set(workspaces)
+      for (const listener of sessionListeners) {
+        listener(LOCAL_EXECUTION_HOST_ID, written)
+      }
+      for (const listener of operationListeners) {
+        listener([LOCAL_EXECUTION_HOST_ID])
+      }
+    }
+    const commit = (command: LayoutCommand) => {
+      const change = applyCommandToSession(LOCAL_EXECUTION_HOST_ID, session, command)
+      expect(change.session).not.toBeNull()
+      session = change.session!
+      notify(change.workspaces ?? [command.workspace])
+    }
+
+    try {
+      index.start()
+      let prevSurfaces = index.surfaces()
+      composer.compose(
+        emptyGraph,
+        prevSurfaces,
+        () => null,
+        () => false
+      )
+      const fallbacks = createLayoutFallbackWindowTracker()
+
+      const step = (expectedWorktrees: string[]) => {
+        const rev = index.revisionNow()
+        const next = index.surfaces()
+        const delta = surfaceDeltaBetween(prevSurfaces, next)
+        const graph = composer.compose(
+          emptyGraph,
+          next,
+          () => null,
+          () => false
+        )
+        const graphDelta = composedGraphDeltaOf(graph)
+        expect(fallbacks.read()).toBeNull()
+        expect(delta).not.toBeNull()
+        expect(graphDelta?.incremental).toBe(true)
+        expect(index.changedWorktreesSince(rev)).toEqual(new Set(expectedWorktrees))
+        prevSurfaces = next
+        return { next, delta: delta!, graph, graphDelta: graphDelta! }
+      }
+
+      // 1. Interior addition: new terminal workspace enters tabsByWorktree ahead of chat-only workspaces.
+      commit({
+        type: 'createTerminalTab',
+        workspace: key(40),
+        tabId: 't-new-40',
+        leafId: leafId(40)
+      })
+      const s1 = step([key(40)])
+      expect(s1.next.tabs.map((tab) => tab.tabId).at(-1)).toBe('t-new-40')
+
+      // 2. Chat-only workspace opens its first terminal tab, moving from unifiedTabs to tabsByWorktree.
+      commit({
+        type: 'createTerminalTab',
+        workspace: key(20),
+        tabId: 't-promoted-20',
+        leafId: leafId(200)
+      })
+      const s2 = step([key(20)])
+      expect(s2.delta.orderChanged).toBe(true)
+      expect(s2.graphDelta.tabsOrderChanged).toBe(true)
+      expect(s2.next.tabs.some((tab) => tab.tabId === 't-promoted-20')).toBe(true)
+
+      // 3. Closing that terminal tab stays incremental.
+      commit({ type: 'closeTabs', workspace: key(20), tabIds: ['t-promoted-20'] })
+      const s3 = step([key(20)])
+      expect(s3.next.tabs.some((tab) => tab.tabId === 't-promoted-20')).toBe(false)
+
+      // 4. Coalesced moved addition + non-moved edit carries moved=true across unmaterialized overlay refresh.
+      commit({
+        type: 'createTerminalTab',
+        workspace: key(41),
+        tabId: 't-new-41',
+        leafId: leafId(41)
+      })
+      commit({
+        type: 'renameTab',
+        workspace: key(15),
+        tabId: 't15',
+        kind: 'custom',
+        title: 'Renamed 15'
+      })
+      const s4 = step([key(41), key(15)])
+      expect(s4.next.tabs.find((tab) => tab.tabId === 't15')?.title).toBe('Renamed 15')
+
+      // 5. Same-gap coalesced chat promotion + new terminal workspace addition preserve exact layout order.
+      commit({
+        type: 'createTerminalTab',
+        workspace: key(21),
+        tabId: 't-promoted-21',
+        leafId: leafId(201)
+      })
+      commit({
+        type: 'createTerminalTab',
+        workspace: key(42),
+        tabId: 't-new-42',
+        leafId: leafId(42)
+      })
+      const s5 = step([key(21), key(42)])
+      expect(s5.next.tabs.slice(-2).map((tab) => tab.tabId)).toEqual(['t-promoted-21', 't-new-42'])
+
+      // 6. Workspace moves slots while keeping the same tabId/leafId: orderChanged forces canonical order sync.
+      commit({ type: 'closeTabs', workspace: key(5), tabIds: ['t5'] })
+      const beforePrune = session
+      const { [key(5)]: _pruned, ...restTabsByWorktree } = beforePrune.tabsByWorktree
+      session = { ...beforePrune, tabsByWorktree: restTabsByWorktree }
+      noteSlicedSessionPatch(beforePrune, session, [key(5)])
+      notify([key(5)])
+      commit({ type: 'createTerminalTab', workspace: key(5), tabId: 't5', leafId: leafId(5) })
+      const s6 = step([key(5)])
+      expect(s6.delta.orderChanged).toBe(true)
+      expect(s6.graphDelta.tabsOrderChanged).toBe(true)
+      expect(s6.graphDelta.leavesOrderChanged).toBe(true)
+      expect(s6.next.tabs.at(-1)?.tabId).toBe('t5')
+    } finally {
+      index.stop()
+      sub.unsubscribe()
+      vi.unstubAllEnvs()
+    }
   })
 })

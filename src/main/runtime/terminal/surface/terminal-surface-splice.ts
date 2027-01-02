@@ -29,6 +29,8 @@ export type MainSurfacesDelta = {
   addedLeaves: readonly RuntimeSyncedLeaf[]
   /** Single workspace id whose share was replaced without changing workspace membership; null otherwise. */
   changedWorktreeId?: string | null
+  /** True when a share carrying tabs/leaves moved slots across other workspaces. */
+  orderChanged?: boolean
 }
 
 const surfaceTokens = new WeakMap<AssembledSurfaces, symbol>()

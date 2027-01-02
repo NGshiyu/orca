@@ -11,12 +11,13 @@ import type { ProjectedWorkspaceEntry } from './projected-workspaces-by-worktree
 import { sameSpillTerminalSignature, spillKeyOf } from './terminal-surface-spill'
 export { applyRouteChanges } from './terminal-surface-routing'
 import type { WorkspaceSurfaceCache, WorkspaceSurfaces } from './terminal-surface-workspaces'
-import { partialReloadKeysBetween } from './workspace-layout-partition-merge'
+import { partialReloadDeltaBetween } from './workspace-layout-partition-merge'
 
 export type TouchedPartition = {
   partitionIndex: number
   hostId: WorkspaceSessionPartitionId
   isRuntime: boolean
+  moved: boolean
   prev: LoadedWorkspaceLayoutRead
   partition: LoadedWorkspaceLayoutRead
   keys: Set<string>
@@ -45,12 +46,20 @@ export function collectTouchedPartitions(
     if (!prev || !next) {
       return null
     }
-    const isRuntime = parseExecutionHostId(hostId)?.kind === 'runtime'
-    const keys = partialReloadKeysBetween(prev, next, { allowMoved: isRuntime })
-    if (!keys) {
+    const delta = partialReloadDeltaBetween(prev, next)
+    if (!delta) {
       return null
     }
-    touched.push({ partitionIndex: i, hostId, isRuntime, prev, partition: next, keys })
+    const isRuntime = parseExecutionHostId(hostId)?.kind === 'runtime'
+    touched.push({
+      partitionIndex: i,
+      hostId,
+      isRuntime,
+      moved: delta.moved,
+      prev,
+      partition: next,
+      keys: delta.keys
+    })
   }
   return touched
 }
@@ -226,7 +235,7 @@ export function applyRuntimeSpillChanges(args: {
   }
 }
 
-/** Commit incremental deletions, additions, and share replacements into tabOwnerByTabId and projectedWorkspaces. */
+/** Commit incremental deletions, additions, moves, and share replacements into tabOwnerByTabId and projectedWorkspaces. */
 export function commitIncrementalIndexMutations(args: {
   ownedDeletions: readonly {
     key: string
@@ -237,6 +246,11 @@ export function commitIncrementalIndexMutations(args: {
     key: string
     partitionIndex: number
     workspace: WorkspaceLayout
+    newShare: WorkspaceSurfaces
+  }[]
+  ownedMoves?: readonly {
+    key: string
+    oldShare: WorkspaceSurfaces
     newShare: WorkspaceSurfaces
   }[]
   replaced: readonly { key: string; oldShare: WorkspaceSurfaces; newShare: WorkspaceSurfaces }[]
@@ -250,6 +264,7 @@ export function commitIncrementalIndexMutations(args: {
   const {
     ownedDeletions,
     ownedAdditions = [],
+    ownedMoves = [],
     replaced,
     changedWorktreeIds,
     tabOwnerByTabId,
@@ -286,7 +301,7 @@ export function commitIncrementalIndexMutations(args: {
     worktreeKeyCount.set(newShare.worktreeId, (worktreeKeyCount.get(newShare.worktreeId) ?? 0) + 1)
     ownedCountByPartition[partitionIndex] = (ownedCountByPartition[partitionIndex] ?? 0) + 1
   }
-  for (const { key, oldShare, newShare } of replaced) {
+  for (const { key, oldShare, newShare } of [...replaced, ...ownedMoves]) {
     for (const tab of oldShare.tabs) {
       if (tabOwnerByTabId.get(tab.tabId) === key) {
         tabOwnerByTabId.delete(tab.tabId)

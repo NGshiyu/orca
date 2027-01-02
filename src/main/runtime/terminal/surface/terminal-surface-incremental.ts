@@ -21,9 +21,16 @@ import {
   planAbsentOwnedKey,
   recordProjectedUpdates,
   type OwnedChangeItem,
+  type OwnedMoveItem,
   type PendingAdditionItem
 } from './terminal-surface-incremental-plan'
-import { planPresentOwnedKey, type OwnedDeletionItem } from './terminal-surface-owned-key-plan'
+import {
+  planMovedPartitionSlots,
+  planPresentOwnedKey,
+  promoteMovedChanges,
+  type OwnedDeletionItem,
+  type OwnedKeyPlan
+} from './terminal-surface-owned-key-plan'
 
 export type IncrementalSurfaceState = {
   assembledFrom: readonly WorkspaceSurfaces[]
@@ -52,7 +59,7 @@ type IncrementalSurfaceUpdateArgs = {
   homeOf: (key: string) => WorkspaceSessionPartitionId | null
 }
 
-/** Update partially reloaded workspaces (modifications, pure deletions, tail-appended additions, and scoped route removals); null when full rebuild is required. */
+/** Update partially reloaded workspaces (modifications, pure deletions, additions, moves, and scoped route removals); null when full rebuild is required. */
 export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs): {
   current: AssembledSurfaces
   assembledFrom: readonly WorkspaceSurfaces[]
@@ -109,6 +116,7 @@ export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs
     }
   }
   const ownedChanges: OwnedChangeItem[] = []
+  const ownedMoves: OwnedMoveItem[] = []
   const runtimeProjectedUpdates: RuntimeProjectedUpdate[] = []
   const spillChanges: RuntimeSpillUpdate[] = []
   const ownedDeletions: OwnedDeletionItem[] = []
@@ -123,7 +131,7 @@ export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs
       (part, j) =>
         j !== partitionIndex && Boolean(part && Object.hasOwn(part.layout.workspaces, key))
     )
-  const ownedKeyPlan = {
+  const ownedKeyPlan: OwnedKeyPlan = {
     routes,
     state,
     homeOf,
@@ -132,10 +140,16 @@ export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs
     pendingAdditions,
     routesToSet,
     addedOwnedWorktrees,
-    deletedWorktrees
+    deletedWorktrees,
+    movedSlots: null
   }
   for (const touchedPartition of touched) {
-    const { partitionIndex, hostId, isRuntime, prev, partition, keys } = touchedPartition
+    const { partitionIndex, hostId, isRuntime, moved, prev, partition, keys } = touchedPartition
+    const movedSlots = !isRuntime && moved ? planMovedPartitionSlots(touchedPartition, state) : null
+    if (!isRuntime && moved && !movedSlots) {
+      return null
+    }
+    ownedKeyPlan.movedSlots = movedSlots
     for (const key of keys) {
       const workspace = partition.layout.workspaces[key]
       if (isRuntime) {
@@ -189,9 +203,13 @@ export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs
         return null
       }
     }
+    if (movedSlots && !promoteMovedChanges(movedSlots, partitionIndex, ownedKeyPlan, ownedMoves)) {
+      return null
+    }
   }
   const planned = computeOwnedReplacementsAndAdditions({
     ownedChanges,
+    ownedMoves,
     pendingAdditions,
     titles,
     workspaceSurfaces,
@@ -200,7 +218,7 @@ export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs
   if (!planned) {
     return null
   }
-  const { replaced, ownedAdditions } = planned
+  const { replaced, ownedMoves: plannedMoves, ownedAdditions } = planned
   const changedWorktreeIds: string[] = []
   applyRuntimeSpillChanges({
     spillChanges,
@@ -211,12 +229,15 @@ export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs
   })
   recordProjectedUpdates({
     ownedChanges,
+    ownedMoves: plannedMoves,
     runtimeProjectedUpdates,
     projectedWorkspaces,
     changedWorktreeIds
   })
   const nextRoutes = applyRouteChanges(routes, routesToDelete, routesToSet)
-  if (ownedDeletions.length === 0 && ownedAdditions.length === 0 && replaced.length === 0) {
+  const noShareChanges =
+    ownedDeletions.length + ownedAdditions.length + plannedMoves.length + replaced.length === 0
+  if (noShareChanges) {
     return {
       current,
       assembledFrom,
@@ -229,6 +250,7 @@ export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs
   commitIncrementalIndexMutations({
     ownedDeletions,
     ownedAdditions,
+    ownedMoves: plannedMoves,
     replaced,
     changedWorktreeIds,
     tabOwnerByTabId,
@@ -245,7 +267,8 @@ export function applyIncrementalSurfaceUpdate(args: IncrementalSurfaceUpdateArgs
       spillIndexByKey,
       replaced,
       ownedDeletions,
-      ownedAdditions
+      ownedAdditions,
+      ownedMoves: plannedMoves
     }),
     routes: nextRoutes,
     changedWorktreeIds
