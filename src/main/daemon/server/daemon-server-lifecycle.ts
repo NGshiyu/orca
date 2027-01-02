@@ -239,6 +239,7 @@ export class DaemonServerLifecycle {
   }
 
   retireAfterIdleReply(clientId: string, requestId: string, socket: Socket): void {
+    this.options.log.log('shutdown', { reason: 'rpc-if-idle' })
     const serverClose = this.beginOrdinaryShutdownFence()
     this.deferShutdownUntilReply(clientId, requestId, socket, () =>
       this.finishOrdinaryShutdown(serverClose).then(this.options.onIdleShutdown)
@@ -274,6 +275,7 @@ export class DaemonServerLifecycle {
       this.reevaluateIdleShutdown()
       return
     }
+    this.options.log.log('shutdown', { reason: 'idle' })
     const serverClose = this.beginOrdinaryShutdownFence()
     this.shutdownPromise = this.finishOrdinaryShutdown(serverClose).then(
       this.options.onIdleShutdown

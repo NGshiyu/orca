@@ -187,6 +187,7 @@ export class DaemonHandoverRetirement {
     }
     const fence = () => {
       this.state = 'retired'
+      ctx.log().log('shutdown', { reason: 'handover' })
       const close = ctx.lifecycle().beginOrdinaryShutdownFence()
       // Unlink owned PID/token immediately so staged rebind does not hit EEXIST on Attempt 1.
       ctx.lifecycle().unlinkOwnedArtifacts()

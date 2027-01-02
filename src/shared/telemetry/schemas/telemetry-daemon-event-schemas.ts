@@ -5,7 +5,8 @@ import {
   DAEMON_LIFECYCLE_TRANSITIONS,
   DAEMON_REPLACE_REASONS,
   DAEMON_RESPAWN_REFUSAL_REASONS,
-  DAEMON_RETIRE_REASONS
+  DAEMON_RETIRE_REASONS,
+  DAEMON_STOP_REASONS
 } from '../daemon-lifecycle-telemetry'
 import {
   DAEMON_AUDIT_GENERATION_ROLE_VALUES,
@@ -185,6 +186,7 @@ export const daemonLifecycleSchema = lazyZodSchema(() =>
       .object({
         transition: z.literal(DAEMON_LIFECYCLE_TRANSITIONS[1]),
         reason: z.enum(DAEMON_RETIRE_REASONS),
+        stop_reason: z.enum(DAEMON_STOP_REASONS).optional(),
         live_session_count_bucket: z.enum(DAEMON_LIFECYCLE_SESSION_BUCKETS)
       })
       .strict(),

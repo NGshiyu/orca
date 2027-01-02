@@ -208,7 +208,7 @@ export function startBunAotHelperHealthProbe(
         trackHelperExit(helper, startedAtMs, exit)
       }
     },
-    markReady: (pid, isAlive) => {
+    markReady: (pid, isAlive, hasRunFile) => {
       if (done) {
         return
       }
@@ -238,22 +238,24 @@ export function startBunAotHelperHealthProbe(
           ? undefined
           : ((daemonKind === 'terminal' ? helperSwitches.get('jit_daemon') : undefined) ??
             helperSwitches.get(childRole))
-      void (pid === undefined ? Promise.resolve(undefined) : readProcessRssMb(pid)).then(
-        (rssMb) => {
-          const accepted = sink.track({
-            ...helper,
-            ...(helperSwitch
-              ? { helper_switch: helperSwitch.state, helper_switch_name: helperSwitch.name }
-              : {}),
-            ready_ms: readyMs,
-            ...(isAfterSlowStart ? { after_slow_start: true } : {}),
-            ...(rssMb === undefined ? {} : { rss_mb: rssMb })
-          })
-          if (!accepted) {
-            reported.delete(key)
-          }
+      void Promise.all([
+        hasRunFile?.(),
+        pid === undefined ? undefined : readProcessRssMb(pid)
+      ]).then(([isRunFileThere, rssMb]) => {
+        const accepted = sink.track({
+          ...helper,
+          ...(helperSwitch
+            ? { helper_switch: helperSwitch.state, helper_switch_name: helperSwitch.name }
+            : {}),
+          ready_ms: readyMs,
+          ...(isRunFileThere === false ? { run_file_missing: true } : {}),
+          ...(isAfterSlowStart ? { after_slow_start: true } : {}),
+          ...(rssMb === undefined ? {} : { rss_mb: rssMb })
+        })
+        if (!accepted) {
+          reported.delete(key)
         }
-      )
+      })
     }
   }
 }

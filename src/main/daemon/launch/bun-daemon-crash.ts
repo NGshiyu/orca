@@ -132,9 +132,10 @@ async function settleCrashes(
     return false
   }
   const isThisSession = await matchCurrentSession(exited)
-  const crashed = exited.filter(isThisSession)
+  const crashed = exited.filter((run) => isThisSession(run) === true)
   let isThisVersionOff = false
-  const unsaved = new Set<DaemonRun>()
+  // The next launch has to look at these again.
+  const unsettled = new Set(exited.filter((run) => isThisSession(run) === null))
   for (const run of crashed) {
     found.add(run.launchNonce)
     reportFoundDaemonEnd(run)
@@ -147,26 +148,33 @@ async function settleCrashes(
     )
     isThisVersionOff ||= isThisVersion
     if (!saved) {
-      // The next app start has to find it again.
-      unsaved.add(run)
+      unsettled.add(run)
     }
   }
-  const settled = exited.filter((run) => !unsaved.has(run))
+  const settled = exited.filter((run) => !unsettled.has(run))
   await Promise.all(settled.map((run) => removeBunDaemonRun(runtimeDir, run.launchNonce)))
   return isThisVersionOff
 }
 
-/** A restart or sign-out ends daemons too; when either can't be ruled out, nothing is counted. */
+/** A restart or sign-out ends daemons too; null when this launch can't rule either out, so nothing is counted yet. */
 async function matchCurrentSession(
   exited: readonly DaemonRun[]
-): Promise<(run: BunDaemonRun) => boolean> {
+): Promise<(run: BunDaemonRun) => boolean | null> {
   const bootId = await readSystemBootId()
+  if (!bootId) {
+    return () => null
+  }
   if (process.platform !== 'win32') {
     return (run) => run.bootId === bootId
   }
   const hasBunRun = exited.some(({ runtime }) => runtime === 'bun')
   const logonId = readOwnWindowsLogonId() ?? (hasBunRun ? await askWindowsLogonId() : null)
-  return (run) => run.bootId === bootId && logonId !== null && run.windowsLogonId === logonId
+  return (run) => {
+    if (run.bootId !== bootId || !run.windowsLogonId) {
+      return false
+    }
+    return logonId === null ? null : run.windowsLogonId === logonId
+  }
 }
 
 const hasExited = async (run: BunDaemonRun): Promise<boolean> =>

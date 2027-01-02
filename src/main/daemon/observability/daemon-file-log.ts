@@ -67,6 +67,10 @@ export function createDaemonFileLog(
       return
     }
     writer.write(line)
+    if (event === 'shutdown') {
+      // The exit that follows can cut off a write in flight, and the app reads here why this daemon ended.
+      writer.flushSync()
+    }
   }
 
   return {

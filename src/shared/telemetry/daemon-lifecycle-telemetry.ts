@@ -16,6 +16,21 @@ export type DaemonReplaceReason = (typeof DAEMON_REPLACE_REASONS)[number]
 export const DAEMON_RETIRE_REASONS = ['died_respawn'] as const
 export type DaemonRetireReason = (typeof DAEMON_RETIRE_REASONS)[number]
 
+// What the daemon's own log says about its end. `none`: it ran and then said nothing, as after a kill or a native
+// crash. `unknown`: the log could not tell.
+export const DAEMON_STOP_REASONS = [
+  'sigterm',
+  'sigint',
+  'request',
+  'idle',
+  'login_session_gone',
+  'uncaught_error',
+  'own_exit',
+  'none',
+  'unknown'
+] as const
+export type DaemonStopReason = (typeof DAEMON_STOP_REASONS)[number]
+
 // Respawn declined because an earlier daemon could not be confirmed stopped; counted once per outage.
 export const DAEMON_RESPAWN_REFUSAL_REASONS = ['owner_unconfirmed'] as const
 export type DaemonRespawnRefusalReason = (typeof DAEMON_RESPAWN_REFUSAL_REASONS)[number]

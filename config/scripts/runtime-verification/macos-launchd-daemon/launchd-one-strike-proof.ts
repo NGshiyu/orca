@@ -30,6 +30,7 @@ import { retireUnusedMacDaemonCopy } from '../../../../src/main/daemon/executabl
 import { findReadyMacDaemonJitCopy } from '../../../../src/main/daemon/executable-host/macos/macos-daemon-jit-copy'
 import { keptMacDaemonJitFolder } from '../../../../src/main/daemon/executable-host/macos/macos-daemon-jit-install'
 import { readBunDaemonRuns } from '../../../../src/main/daemon/launch/bun-daemon-run-record'
+import { readDaemonStopReason } from '../../../../src/main/daemon/observability/daemon-stop-reason'
 import { getDaemonRuntimeDir } from '../../../../src/main/daemon/launch/daemon-launch-paths'
 import {
   DAEMON_JIT_HELPERS,
@@ -280,12 +281,15 @@ export async function proveOneCrash(crash: 'SIGKILL' | 'SIGSEGV'): Promise<void>
     await proveIdentity(session, 'bun-jit')
     // A released session no longer knows it.
     const { pid } = session
+    const startedAtMs = session.client.getDaemonIdentity()?.startedAtMs ?? null
     process.kill(pid, signal)
     session.release()
     for (let i = 0; i < 100 && isAlive(pid); i++) {
       await delay(100)
     }
     check(!isAlive(pid), `the daemon ends on ${signal}`)
+    const said = await readDaemonStopReason({ pid, startedAtMs })
+    check(said === (signal === 'SIGTERM' ? 'sigterm' : 'none'), `its log says ${said}`)
     await startApp(JIT_VERSION)
   }
   await startApp(JIT_VERSION)

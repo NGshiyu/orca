@@ -7,10 +7,14 @@ let reading: Promise<string | null> | undefined
 
 /** A per-boot id the clock can't move: Linux boot_id, macOS boot session UUID, Windows boot count. */
 export function readSystemBootId(): Promise<string | null> {
-  if (bootId !== undefined) {
+  if (bootId) {
     return Promise.resolve(bootId)
   }
-  reading ??= readBootId().then((id) => (bootId = id))
+  reading ??= readBootId().then((id) => {
+    // One failed read must not settle the whole session.
+    reading = undefined
+    return (bootId = id)
+  })
   return reading
 }
 

@@ -54,6 +54,9 @@ export async function removeBunDaemonRun(
   }
 }
 
+export const hasBunDaemonRun = async (runtimeDir: string, launchNonce: string): Promise<boolean> =>
+  (await readRun(recordPath(runtimeDir, 'bun', launchNonce))) !== null
+
 export const readBunDaemonRuns = (runtimeDir: string): Promise<DaemonRun[]> =>
   readDaemonRuns(runtimeDir, ['bun'])
 

@@ -44,7 +44,7 @@ Apps after 1.4.321 add rows to `bun_aot_runtime_health`. `phase` says what a row
 | ------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | absent        | A start or a failed start, as before                                      | `daemon_kind`, `helper_switch` (daemon and sidecar, good starts)                     |
 | `adopted`     | Once per terminal daemon the app found already running                    | `uptime_bucket`, `daemon_app_version_match`                                          |
-| `exited`      | A helper ended after a good start, up to 3 per helper and session         | `uptime_bucket`, `exit_code` or `exit_signal`                                        |
+| `exited`      | A helper ended after a good start, up to 3 per helper and session         | `uptime_bucket`, `exit_code` or `exit_signal`, `stop_reason` (terminal daemon)       |
 | `found_ended` | The last terminal daemon had ended before the app started                 | `daemon_app_version_match`; on macOS also `daemon_job`, `exit_code` or `exit_signal` |
 | `busy`        | Once per terminal daemon runtime and session, after five bursts of output | `busy_reply_ms`, `busy_reply_max_ms`                                                 |
 | `memory`      | Once per helper and session, after 30 minutes. macOS and Linux only       | `memory_mb`, `memory_metric` (PSS or footprint, RSS as a fallback)                   |
@@ -52,6 +52,8 @@ Apps after 1.4.321 add rows to `bun_aot_runtime_health`. `phase` says what a row
 - `busy` is sent once per daemon runtime and session, after five bursts of heavy output (256 KB within 250 ms, at least 10 s apart). `busy_reply_ms` is the median and `busy_reply_max_ms` the slowest time the daemon took to answer an empty request then. Ctrl+C and typing wait about as long.
 - `adopted`, `memory` and `busy` rows for Node are a 10% sample and carry `sample_rate`. Bun rows are never sampled.
 - Quitting, idle stops and planned restarts are not `exited`. A scanner stopped for missing a request deadline is not either, even if it had to be killed, so the scanner's `exit_free_pct` below misses those. `SIGTERM` usually means Orca stopped a helper that no longer answered. The Electron backend reports a signal as `exit_code` 128 + n. A daemon this app did not start has neither field, except on macOS, see [How a macOS terminal daemon ended](#how-a-macos-terminal-daemon-ended).
+- **Never count deaths with `exited` rows.** They stop at 3 per helper and app session, so a daemon that keeps dying looks the same as one that died three times. Count terminal daemon deaths with `daemon_lifecycle` (`transition = 'retired'`, `reason = 'died_respawn'`), which has no cap but doesn't say Node or Bun. Both rows carry `stop_reason`, see [What a terminal daemon said about its end](#what-a-terminal-daemon-said-about-its-end). `daemon_lifecycle` covers only deaths a running app saw; for those found at the next start, add the `found_ended` rows.
+- `run_file_missing = true` is on the good start of a Bun terminal daemon that kept no run file, because the boot id could not be read or the file not be written. If that daemon crashes, Orca can't notice it and stays on Bun. Only the first good start of each app session is checked.
 - `daemon_kind = 'provider_relay'` still runs on Bun on Linux and Windows. Filter on `terminal` for the slow-output daemon.
 - `daemon_build` says which Bun build a daemon row is about: `jit` is the one Macs download, `aot` is `orca-runtime`, which is fast only in builds that read the `*-daemon-v3` or later switches. Bun rows without it come from older, slow builds. A Node row carries it only when Node took over from that build.
 - `helper_switch` is what the helper's own switch said: `on`, `killed`, `all_killed`, `breaker`, `opted_out`, `not_in_rollout` or `no_binary` (selected, but the file is missing, such as not downloaded yet). In builds with a `*-daemon-v3` or later switch, a terminal daemon row reports that switch if it was asked in this app session, and otherwise the older daemon switch, such as `macos-daemon` on macOS below 13.5. A good start reports the last answer that helper's switch gave in this app session, even if this launch did not ask it, such as a sidecar restarted on Node after Bun failed. It is absent when the switch was never asked, such as for people outside the Bun rollout, and on provider relay rows on Linux and Windows. Failed-start and fallback rows never carry it, whatever the switch said. `helper_switch_name` is the switch's key in the policy file, on the same rows, in builds after 1.4.325.
@@ -123,6 +125,39 @@ GROUP BY version, platform, helper, runtime
 ORDER BY version DESC, platform, helper, runtime
 ```
 
+### What a terminal daemon said about its end
+
+`stop_reason` is on terminal daemon `exited` rows and on `daemon_lifecycle` rows with `reason = 'died_respawn'`, on every platform, for Node and Bun alike, in builds after 1.4.330. The app reads it from the lines that daemon wrote to its own log, so it also works for a daemon this app did not start. The first line that explains the end counts.
+
+| `stop_reason`        | Meaning                                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `sigterm`, `sigint`  | It got this signal from outside and stopped in order: a logout, launchd, a person, or Orca itself              |
+| `request`            | A client asked it over its socket. On these rows the app that reports did not count it as its own stop         |
+| `idle`               | It had no client and no terminal left. With the app still open, this means the app's connection was lost first |
+| `login_session_gone` | macOS only: its login session had ended, so it left with code 1                                                |
+| `uncaught_error`     | A JavaScript error it did not catch                                                                            |
+| `own_exit`           | It ended in order without any of the above, such as an exit nobody asked for                                   |
+| `none`               | Its log shows that it ran and then nothing: `SIGKILL` or a native crash                                        |
+| `unknown`            | The log could not be read, was switched off, or no longer holds that daemon                                    |
+
+- `unknown` can also mean that the daemon died before its first log line reached the disk, about 50 ms after its start.
+- Windows has no `SIGTERM`. Any kill from outside reads `none` there, with exit code 1.
+- `unread` with `sigterm`, `sigint`, `request` or `idle` is an orderly stop. `none`, `uncaught_error` and `own_exit` are failures. On Bun they must come with a switch to Node, with three exceptions: after `run_file_missing`; when an older app version started the daemon, because Bun then goes off for that version; and on Windows when the daemon could not read its sign-in id.
+- Daemons started by 1.4.330 or older show `idle` where newer ones show `request`, if the client asked an idle daemon to stop.
+- Those older daemons can also lose the line that gives the reason, if they end while the log is being written. An orderly stop then shows as `own_exit`, so read `own_exit` only for daemons started by a newer version.
+
+```sql
+SELECT properties.app_version AS version, properties.platform AS platform,
+  ifNull(properties.stop_reason, 'older build') AS how,
+  uniq(distinct_id) AS installs, count() AS deaths
+FROM events
+WHERE event = 'daemon_lifecycle'
+  AND properties.reason = 'died_respawn'
+  AND timestamp >= now() - INTERVAL 7 DAY
+GROUP BY version, platform, how
+ORDER BY version DESC, platform, deaths DESC
+```
+
 ### How a macOS terminal daemon ended
 
 launchd starts the daemon on macOS, so the app never sees its exit code. Before the next start takes over the old launchd job, the app keeps what launchd says about it, for Node and Bun alike. `daemon_job` says what it found:
@@ -133,7 +168,7 @@ launchd starts the daemon on macOS, so the app never sees its exit code. Before 
 | `missing`    | The job was gone. A logout does that, but so does a crash followed by a logout: never count it as harmless      |
 | `unread`     | Nothing certain: the job was not readable, named another daemon, or the daemon did not run under launchd at all |
 
-- **`exited`** rows are ends the running app saw. `exit_code = 0` means the daemon was asked to stop, which the count of `exited` rows alone does not show.
+- **`exited`** rows are ends the running app saw. `exit_code = 0` mostly means the daemon was asked to stop; `stop_reason` says so for certain.
 - **`found_ended`** rows of macOS are ends the app found when it started. A clean exit sends nothing. `stopped` rows follow the same rule on Node and Bun. `missing` and `unread` rows come only from Bun, which leaves a file behind when it ends without being asked. **Never compare those two with Node.**
 - **One row per ended daemon, with one rare exception.** Only the daemon named by the current pid record is reported, and every later daemon replaces that record. An app session never reports the same daemon twice. A repeat needs all of this: the start found the end, launchd then failed to remove the old job, no new daemon started, and the app was started again.
 - `SIGKILL` can be a force quit, macOS ending the daemon under memory pressure, or macOS refusing its signature. Nothing here tells these apart.

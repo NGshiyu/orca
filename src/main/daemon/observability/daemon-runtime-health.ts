@@ -3,6 +3,7 @@ import { getAppEnvironment } from '#shared/app-lifecycle/app-environment'
 import { DAEMON_JIT_RUNTIME_NAME } from '#shared/runtime/desktop-bun-aot-runtime'
 import { ORCA_INTERNAL_CHILD_FLAG } from '#shared/runtime/orcad-internal-child'
 import { classifyDaemonAppVersionMatch } from '#shared/telemetry/daemon-adoption-telemetry'
+import type { DaemonStopReason } from '#shared/telemetry/daemon-lifecycle-telemetry'
 import { getKnownLocalDaemonPid } from '../../memory/local-daemon-pid'
 import {
   bunAotDaemonKind,
@@ -17,6 +18,8 @@ import { startBunAotHelperHealthProbe } from '../../bun-runtime/bun-aot-runtime-
 import { readWindowsProcessTable } from '../../windows/windows-process-table'
 import { readProcessCommandLine } from '../endpoint/identity/daemon-process-inspection'
 import { isNodeXtermFastPathOn } from '../emulation/xterm-fast-path-switch'
+import { hasBunDaemonRun } from '../launch/bun-daemon-run-record'
+import { getDaemonRuntimeDirPath } from '../launch/daemon-launch-paths'
 import type { DaemonEndpointIdentity } from '../protocol/daemon-hello-protocol'
 import { macDaemonEnd } from './mac-daemon-end'
 
@@ -52,15 +55,25 @@ export function markDaemonReady(
   child?: ChildProcess
 ): void {
   noteDaemonRuntime(launchNonce, probe.helper)
-  probe.markReady(pid, () =>
-    child ? child.exitCode === null && child.signalCode === null : getKnownLocalDaemonPid() === pid
+  const { runtime_mode, daemon_kind } = probe.helper
+  probe.markReady(
+    pid,
+    () =>
+      child
+        ? child.exitCode === null && child.signalCode === null
+        : getKnownLocalDaemonPid() === pid,
+    // It writes the file before it says it is ready.
+    runtime_mode === 'bun_aot' && daemon_kind === 'terminal'
+      ? () => hasBunDaemonRun(getDaemonRuntimeDirPath(), launchNonce)
+      : undefined
   )
 }
 
 /** Without a known runtime the death stays in `daemon_lifecycle` only. */
 export function trackDaemonDeath(
   daemon: { nonce: string | null; startedAtMs: number | null },
-  exit: HelperExit | null
+  exit: HelperExit | null,
+  stopReason: DaemonStopReason
 ): void {
   const helper = daemon.nonce ? helperByNonce.get(daemon.nonce) : undefined
   if (!helper || !daemon.nonce || daemon.startedAtMs === null) {
@@ -70,10 +83,10 @@ export function trackDaemonDeath(
   if (process.platform === 'darwin' && exit === null) {
     const { job, code, signal } = macDaemonEnd(daemon.nonce)
     const seen = { code: code ?? null, signal: signal ?? null }
-    trackHelperExit(helper, daemon.startedAtMs, seen, job)
+    trackHelperExit(helper, daemon.startedAtMs, seen, { job, stopReason })
     return
   }
-  trackHelperExit(helper, daemon.startedAtMs, exit)
+  trackHelperExit(helper, daemon.startedAtMs, exit, { stopReason })
 }
 
 /** Daemons from before this launch cannot say what runs them; only Bun ones carry the internal-child flag. */

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { BUN_AOT_STAGED_HELPERS } from '../../runtime/bun-aot-rollout-policy'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 import { DAEMON_ADOPTED_APP_VERSION_MATCH } from '../daemon-adoption-telemetry'
+import { DAEMON_STOP_REASONS } from '../daemon-lifecycle-telemetry'
 import { linuxPackageTypeSchema } from './telemetry-app-event-schemas'
 
 const BUN_AOT_HELPER_SWITCH_STATES = [
@@ -115,6 +116,10 @@ export const bunAotRuntimeHealthSchema = lazyZodSchema(() =>
       exit_signal: z.enum(BUN_AOT_HELPER_EXIT_SIGNALS).optional(),
       // What launchd had on the ended macOS terminal daemon; `missing` is not proof of a harmless end.
       daemon_job: z.enum(['stopped', 'missing', 'unread']).optional(),
+      // `exited` rows of the terminal daemon only.
+      stop_reason: z.enum(DAEMON_STOP_REASONS).optional(),
+      // On a good start of a Bun terminal daemon whose crash could not be noticed.
+      run_file_missing: z.literal(true).optional(),
       busy_reply_ms: z.number().int().nonnegative().optional(),
       busy_reply_max_ms: z.number().int().nonnegative().optional(),
       memory_mb: z.number().int().nonnegative().optional(),

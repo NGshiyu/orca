@@ -165,7 +165,7 @@ export function trackHelperExit(
   helper: BunAotHelper,
   startedAtMs: number,
   exit: HelperExit | null,
-  daemonJob?: DaemonJob
+  daemon?: { job?: DaemonJob; stopReason: BunAotRuntimeHealthPayload['stop_reason'] }
 ): void {
   const key = bunAotHelperKey(helper)
   const seen = exitCounts.get(key) ?? 0
@@ -182,7 +182,8 @@ export function trackHelperExit(
     phase: 'exited',
     uptime_bucket: uptimeBucket(startedAtMs),
     ...exitFields(exit),
-    ...(daemonJob ? { daemon_job: daemonJob } : {})
+    ...(daemon?.job ? { daemon_job: daemon.job } : {}),
+    ...(daemon ? { stop_reason: daemon.stopReason } : {})
   })
   if (accepted) {
     exitCounts.set(key, seen + 1)
@@ -259,7 +260,7 @@ const probes = new WeakMap<object, BunAotHelperHealthProbe>()
 export type BunAotHelperHealthProbe = {
   helper: BunAotHelper
   /** `isAlive` must stay true only while `pid` is this helper; without it memory is not read later. */
-  markReady: (pid?: number, isAlive?: () => boolean) => void
+  markReady: (pid?: number, isAlive?: () => boolean, hasRunFile?: () => Promise<boolean>) => void
   /** Ignored before `markReady`, where start failures are reported instead. */
   markExited: (exit: HelperExit) => void
 }

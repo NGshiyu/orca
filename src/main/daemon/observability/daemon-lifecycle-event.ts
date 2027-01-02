@@ -2,7 +2,8 @@ import {
   bucketDaemonLiveSessionCount,
   type DaemonReplaceReason,
   type DaemonRespawnRefusalReason,
-  type DaemonRetireReason
+  type DaemonRetireReason,
+  type DaemonStopReason
 } from '#shared/telemetry/daemon-lifecycle-telemetry'
 import { track } from '../../telemetry/client'
 
@@ -26,10 +27,11 @@ export function trackDaemonReplaced(
 }
 
 // The app cannot observe the retired daemon's live-session count.
-export function trackDaemonRetired(reason: DaemonRetireReason): void {
+export function trackDaemonRetired(reason: DaemonRetireReason, stopReason: DaemonStopReason): void {
   trackQuietly({
     transition: 'retired',
     reason,
+    stop_reason: stopReason,
     live_session_count_bucket: bucketDaemonLiveSessionCount(null)
   })
 }

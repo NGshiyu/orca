@@ -307,7 +307,6 @@ async function main(): Promise<void> {
     onIdleShutdown: () => {
       deathWatch?.stop()
       shuttingDown = true
-      daemonLog.log('shutdown', { reason: 'idle' })
       finishHostShutdown()
     },
     onRpcShutdown: finishHostShutdown,
@@ -322,11 +321,6 @@ async function main(): Promise<void> {
     if (!launchNonce) {
       return null
     }
-    process.once('exit', (code) => {
-      if (code === 0) {
-        daemonRun?.end()
-      }
-    })
     return startBunDaemonRun(
       runtimeDir,
       {

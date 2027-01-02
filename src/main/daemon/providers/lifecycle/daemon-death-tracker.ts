@@ -2,6 +2,7 @@ import type { DaemonPidOwner } from '../../endpoint/identity/daemon-endpoint-inc
 import * as exitRecord from '../../launch/daemon-exit-record'
 import type { DaemonProcessHandle, DaemonSpawner } from '../../launch/daemon-spawner'
 import { trackDaemonDeath } from '../../observability/daemon-runtime-health'
+import { readDaemonStopReason } from '../../observability/daemon-stop-reason'
 import { trackDaemonRetired } from '../../observability/daemon-lifecycle-event'
 import type { DaemonEndpointIdentity } from '../../protocol/daemon-hello-protocol'
 import * as match from './daemon-incarnation-match'
@@ -306,11 +307,12 @@ export function emitPendingDeaths(
     } catch {
       // Diagnostics must never reject a completed recovery or drop its adoption lease.
     }
-    try {
-      trackDaemonRetired('died_respawn')
-      trackDaemonDeath(pending, exit)
-    } catch {
+    void readDaemonStopReason(pending)
+      .then((stopReason) => {
+        trackDaemonRetired('died_respawn', stopReason)
+        trackDaemonDeath(pending, exit, stopReason)
+      })
       // Telemetry must never reject a completed recovery or drop its adoption lease.
-    }
+      .catch(() => {})
   }
 }

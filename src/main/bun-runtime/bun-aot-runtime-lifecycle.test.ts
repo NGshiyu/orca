@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createBunAotRuntimeLifecycleController,
   pruneBunAotRuntimes
@@ -37,7 +37,7 @@ import {
 import { daemonJitSelection, prepareStagedBunAotHelpers } from './bun-aot-staged-rollout'
 import { watchBunDaemonCrashes } from '../daemon/launch/bun-daemon-crash'
 import { readBunDaemonRuns, startBunDaemonRun } from '../daemon/launch/bun-daemon-run-record'
-import { readSystemBootId } from '../system/system-boot'
+import * as systemBoot from '../system/system-boot'
 
 async function exists(path: string): Promise<boolean> {
   try {
@@ -385,7 +385,7 @@ describe('Bun AOT bundled resolution and failure circuit breaker', () => {
       }
       return { run, kill }
     }
-    const bootId = await readSystemBootId()
+    const bootId = await systemBoot.readSystemBootId()
     await startApp()
 
     const stopped = await startDaemon('stopped', bootId)
@@ -401,6 +401,11 @@ describe('Bun AOT bundled resolution and failure circuit breaker', () => {
 
     const crashed = await startDaemon('crashed', bootId)
     await crashed.kill()
+    // One boot id that can't be read must not throw the crash away.
+    const unreadable = vi.spyOn(systemBoot, 'readSystemBootId').mockResolvedValue(null)
+    expect(await launchAfter()).toBe('on')
+    unreadable.mockRestore()
+    expect(await readBunDaemonRuns(runtimeDir)).toHaveLength(1)
     // Found only after an update, whose version may hold the fix.
     await startApp('1.4.326')
     expect(await launchAfter()).toBe('on')

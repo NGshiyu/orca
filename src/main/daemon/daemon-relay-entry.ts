@@ -166,7 +166,6 @@ export async function runRelayDaemonEntry(argv = process.argv.slice(2)): Promise
     onIdleShutdown: () => {
       deathWatch?.stop()
       shuttingDown = true
-      daemonLog.log('shutdown', { reason: 'idle' })
       shutdownDeadline.finish()
     },
     onRpcShutdown: () => {
