@@ -57,6 +57,104 @@ function SummaryCard({ label, value }: { label: string; value: number | null }):
   )
 }
 
+function toggleHostInFilter(
+  filter: AutomationRunsFilter,
+  host: { key: string; label: string }
+): AutomationRunsFilter {
+  const { [host.key]: _removed, ...otherLabels } = filter.selectedHostLabels ?? {}
+  return filter.hostKeys.includes(host.key)
+    ? {
+        ...filter,
+        hostKeys: filter.hostKeys.filter((candidate) => candidate !== host.key),
+        selectedHostLabels: otherLabels
+      }
+    : {
+        ...filter,
+        hostKeys: [...filter.hostKeys, host.key],
+        selectedHostLabels: { ...otherLabels, [host.key]: host.label }
+      }
+}
+
+function AutomationRunsFilterMenu({
+  hostOptions,
+  filter,
+  onFilterChange
+}: {
+  hostOptions: ReturnType<typeof buildAutomationRunsHostOptions>
+  filter: AutomationRunsFilter
+  onFilterChange: React.Dispatch<React.SetStateAction<AutomationRunsFilter>>
+}): React.JSX.Element {
+  const t = useTranslate()
+  const { status, hostKeys } = filter
+  const activeFilterCount = (status === 'all' ? 0 : 1) + (hostKeys.length > 0 ? 1 : 0)
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <RailPageFilterButton activeCount={activeFilterCount} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            {t('auto.components.automations.AutomationRunsDashboard.host', 'Host')}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="scrollbar-sleek max-h-80 overflow-y-auto">
+            <DropdownMenuCheckboxItem
+              checked={hostKeys.length === 0}
+              onCheckedChange={() =>
+                onFilterChange((current) => ({
+                  ...current,
+                  hostKeys: [],
+                  selectedHostLabels: {}
+                }))
+              }
+            >
+              {t('auto.components.automations.hostPicker.allHosts', 'All hosts')}
+            </DropdownMenuCheckboxItem>
+            {hostOptions.map((host) => (
+              <DropdownMenuCheckboxItem
+                key={host.key}
+                checked={hostKeys.includes(host.key)}
+                onCheckedChange={() =>
+                  onFilterChange((current) => toggleHostInFilter(current, host))
+                }
+                onSelect={(event) => event.preventDefault()}
+              >
+                {host.label}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSeparator />
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            {t('auto.components.automations.AutomationRunsDashboard.status', 'Status')}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuRadioGroup
+              value={status}
+              onValueChange={(value) => {
+                if (isStatusFilter(value)) {
+                  onFilterChange((current) => ({ ...current, status: value }))
+                }
+              }}
+            >
+              {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                <DropdownMenuRadioItem key={value} value={value}>
+                  {t(
+                    `auto.components.automations.AutomationRunsDashboard.status.${label.key}`,
+                    label.fallback
+                  )}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 export function AutomationRunsDashboard({
   tabs,
   notice,
@@ -128,24 +226,6 @@ export function AutomationRunsDashboard({
     scopedRows.every((row) => failedRowKeys.has(row.key))
   // A refresh starts from nothing, so its zeros are unchecked too.
   const countsUnknown = historyUnavailable || (loading && entries.length === 0)
-  const activeFilterCount = (status === 'all' ? 0 : 1) + (hostKeys.length > 0 ? 1 : 0)
-
-  const toggleHost = (host: { key: string; label: string }): void => {
-    onFilterChange((current) => {
-      const { [host.key]: _removed, ...otherLabels } = current.selectedHostLabels ?? {}
-      return current.hostKeys.includes(host.key)
-        ? {
-            ...current,
-            hostKeys: current.hostKeys.filter((candidate) => candidate !== host.key),
-            selectedHostLabels: otherLabels
-          }
-        : {
-            ...current,
-            hostKeys: [...current.hostKeys, host.key],
-            selectedHostLabels: { ...otherLabels, [host.key]: host.label }
-          }
-    })
-  }
 
   return (
     <>
@@ -154,67 +234,11 @@ export function AutomationRunsDashboard({
         className={AUTOMATIONS_FLUSH_BAND_CLASS}
         end={
           <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <RailPageFilterButton activeCount={activeFilterCount} />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    {t('auto.components.automations.AutomationRunsDashboard.host', 'Host')}
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="scrollbar-sleek max-h-80 overflow-y-auto">
-                    <DropdownMenuCheckboxItem
-                      checked={hostKeys.length === 0}
-                      onCheckedChange={() =>
-                        onFilterChange((current) => ({
-                          ...current,
-                          hostKeys: [],
-                          selectedHostLabels: {}
-                        }))
-                      }
-                    >
-                      {t('auto.components.automations.hostPicker.allHosts', 'All hosts')}
-                    </DropdownMenuCheckboxItem>
-                    {hostOptions.map((host) => (
-                      <DropdownMenuCheckboxItem
-                        key={host.key}
-                        checked={hostKeys.includes(host.key)}
-                        onCheckedChange={() => toggleHost(host)}
-                        onSelect={(event) => event.preventDefault()}
-                      >
-                        {host.label}
-                      </DropdownMenuCheckboxItem>
-                    ))}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-                <DropdownMenuSeparator />
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    {t('auto.components.automations.AutomationRunsDashboard.status', 'Status')}
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>
-                    <DropdownMenuRadioGroup
-                      value={status}
-                      onValueChange={(value) => {
-                        if (isStatusFilter(value)) {
-                          onFilterChange((current) => ({ ...current, status: value }))
-                        }
-                      }}
-                    >
-                      {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                        <DropdownMenuRadioItem key={value} value={value}>
-                          {t(
-                            `auto.components.automations.AutomationRunsDashboard.status.${label.key}`,
-                            label.fallback
-                          )}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <AutomationRunsFilterMenu
+              hostOptions={hostOptions}
+              filter={filter}
+              onFilterChange={onFilterChange}
+            />
             <RailPageSearch inputRef={inputRef} hasValue={query !== ''} focusTarget="automations">
               <div className="relative w-full">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
